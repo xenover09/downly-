@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
     request_timeout_seconds: float = Field(default=12.0, ge=2.0, le=60.0)
     max_request_body_bytes: int = Field(default=16384, ge=1024, le=1048576)
-    max_download_size_mb: int = Field(default=200, ge=1, le=200)
+    max_download_size_mb: int = Field(default=200, ge=1, le=8192)
     max_redirects: int = Field(default=5, ge=0, le=10)
     trust_proxy_headers: bool = Field(default=False)
 
