@@ -20,14 +20,22 @@
 
 ##  Download
 
-1. Go to the [Releases](https://github.com/xenover09/downly-/releases/latest) page.
-2. Download **`DOWNLY-windows-x64.zip`**.
-3. Extract the zip file.
-4. Open the `DOWNLY` folder and run **`DOWNLY.exe`**.
+### Installer (recommended)
 
-> Keep the `DOWNLY` folder and its files together — the app needs them to run.
+1. Go to the [Releases](https://github.com/xenover09/downly-/releases/latest) page.
+2. Download **`DOWNLY-Setup.exe`** and run it.
+3. DOWNLY installs like normal software — Desktop/Start Menu shortcut included, with an uninstaller.
+4. Open **DOWNLY** from the shortcut. It opens in its own app window.
+
+### Portable zip
+
+1. Download **`DOWNLY-windows-x64.zip`** from the same Releases page.
+2. Extract the zip file.
+3. Open the `DOWNLY` folder and run **`DOWNLY.exe`**. Keep the folder and its files together — the app needs them to run.
+
+> DOWNLY is not code-signed yet, so Windows SmartScreen may show a warning on first launch. Click **More info → Run anyway** to continue. This is normal for free unsigned software.
 >
-> DOWNLY is not code-signed yet, so Windows SmartScreen may show a warning on first launch. Click **More info → Run anyway** to continue.
+> DOWNLY's app window uses the free Microsoft Edge WebView2 runtime, which is already included with Windows 11 and most Windows 10 PCs. If it is missing, DOWNLY will offer the free download page on first launch.
 
 ##  How to Use
 
@@ -66,8 +74,10 @@ powershell -ExecutionPolicy Bypass -File .\build_windows_exe.ps1
 
 The script installs the dependencies and creates:
 
-- `release\DOWNLY\DOWNLY.exe` — the app
-- `release\DOWNLY-windows-x64.zip` — the ready-to-share package
+- `release\DOWNLY\DOWNLY.exe` — the app (opens in its own window via pywebview/WebView2)
+- `release\DOWNLY-windows-x64.zip` — the portable ready-to-share package
+
+Add `-Installer` (requires free [Inno Setup 6](https://jrsoftware.org/isinfo.php)) to also create `release\DOWNLY-Setup.exe`. Pushing a `v*` tag runs the GitHub Actions workflow, which builds both files and attaches them to the GitHub Release automatically.
 
 ### Run locally for development
 
@@ -91,7 +101,7 @@ Open `http://localhost:5173` in your browser.
 
 - **Frontend:** React, TypeScript, Tailwind CSS, Vite
 - **Backend:** Python, FastAPI, yt-dlp, FFmpeg
-- **Desktop:** PyInstaller
+- **Desktop:** PyInstaller, pywebview (native window), Inno Setup installer
 
 ##  Disclaimer
 

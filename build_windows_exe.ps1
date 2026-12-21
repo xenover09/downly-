@@ -6,11 +6,14 @@
     Produces a self-contained Windows application containing:
       - the FastAPI backend (PyInstaller-frozen Python runtime)
       - the production React frontend
-      - FFmpeg + FFprobe (for merging streams / MP3 conversion)
+      - FFmpeg essentials build (for merging streams / MP3 conversion;
+        ffprobe is not bundled because the app never invokes it)
       - Node.js (for yt-dlp YouTube JS challenge solving)
+      - pywebview, so DOWNLY opens in its own app window (WebView2)
 
     Output: release\DOWNLY\DOWNLY.exe (one-directory build, recommended)
-            release\DOWNLY-windows-x64.zip
+            release\DOWNLY-windows-x64.zip (portable)
+            release\DOWNLY-Setup.exe (when -Installer is used)
 
 .PARAMETER SkipFrontend
     Reuse an existing frontend\dist build.
@@ -30,7 +33,9 @@ param(
     [switch]$SkipFrontend,
     [switch]$SkipTests,
     [switch]$OneFile,
-    [switch]$NoZip
+    [switch]$NoZip,
+    [switch]$Installer,
+    [string]$Version = "1.0.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -91,20 +96,21 @@ if (-not (Test-Path (Join-Path $Frontend "dist\index.html"))) {
 # ---------------------------------------------------------------------- vendor
 New-Item -ItemType Directory -Force -Path $VendorBin | Out-Null
 
-if (-not (Test-Path (Join-Path $VendorBin "ffmpeg.exe")) -or -not (Test-Path (Join-Path $VendorBin "ffprobe.exe"))) {
-    Write-Step "Downloading FFmpeg win64 GPL build (BtbN/FFmpeg-Builds)"
-    $zip = Join-Path $env:TEMP "downly-ffmpeg-win64-gpl.zip"
+if (-not (Test-Path (Join-Path $VendorBin "ffmpeg.exe"))) {
+    # Essentials build (gyan.dev): far smaller than the BtbN full GPL build
+    # (~165 MB per binary) and covers merging + MP3 conversion. Only
+    # ffmpeg.exe is vendored; ffprobe.exe is not used by the app.
+    Write-Step "Downloading FFmpeg essentials build (gyan.dev)"
+    $zip = Join-Path $env:TEMP "downly-ffmpeg-essentials.zip"
     if (-not (Test-Path $zip)) {
-        Invoke-Checked { curl.exe -L --fail --connect-timeout 20 --max-time 1200 --retry 2 --retry-delay 3 -o $zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" } "FFmpeg download failed."
+        Invoke-Checked { curl.exe -L --fail --connect-timeout 20 --max-time 1200 --retry 2 --retry-delay 3 -o $zip "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" } "FFmpeg download failed."
     }
     $extract = Join-Path $env:TEMP "downly-ffmpeg-extract"
     if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
     Expand-Archive -Path $zip -DestinationPath $extract -Force
     $ffmpeg = Get-ChildItem $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
-    $ffprobe = Get-ChildItem $extract -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
-    if (-not $ffmpeg -or -not $ffprobe) { throw "FFmpeg binaries were not found in the downloaded archive." }
+    if (-not $ffmpeg) { throw "ffmpeg.exe was not found in the downloaded archive." }
     Copy-Item $ffmpeg.FullName (Join-Path $VendorBin "ffmpeg.exe") -Force
-    Copy-Item $ffprobe.FullName (Join-Path $VendorBin "ffprobe.exe") -Force
 }
 
 if (-not (Test-Path (Join-Path $VendorBin "node.exe"))) {
@@ -206,4 +212,19 @@ Write-Host "Build complete." -ForegroundColor Green
 Write-Host "  Executable : $exePath"
 if (Test-Path $zipPath) { Write-Host "  Archive    : $zipPath" }
 Write-Host "  Size       : $sizeMb MB"
-Write-Host "Run DOWNLY.exe; the app opens in your browser and lives in the system tray."
+if ($Installer -and -not $OneFile) {
+    Write-Step "Building DOWNLY-Setup.exe (Inno Setup)"
+    $isccCandidates = @(
+        (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+        "C:\Program Files\Inno Setup 6\ISCC.exe"
+    )
+    $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) was not found. Install it from https://jrsoftware.org/isinfo.php or drop -Installer." }
+    Invoke-Checked { & $iscc "/DAppVersion=$Version" (Join-Path $Root "packaging\downly.iss") } "Inno Setup compilation failed."
+    $setupPath = Join-Path $ReleaseDir "DOWNLY-Setup.exe"
+    if (-not (Test-Path $setupPath)) { throw "Installer finished but $setupPath was not found." }
+    Write-Host "  Installer  : $setupPath"
+}
+
+Write-Host "Run DOWNLY.exe; it opens in its own app window (WebView2) with a system tray icon."
