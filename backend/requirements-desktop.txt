@@ -1,6 +1,9 @@
-# Build-only dependencies for packaging DOWNLY.exe (PyInstaller).
+# Build/runtime dependencies for packaging DOWNLY.exe (PyInstaller).
 # Install on top of requirements.txt: pip install -r requirements-desktop.txt
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.11
+# Native app window (WebView2 on Windows) so DOWNLY opens as software,
+# not as a localhost page in the system browser.
+pywebview==6.2.1
 pystray==0.19.5
 pillow==13.0.0
