@@ -179,3 +179,24 @@ def test_splash_is_light_not_black(tmp_path: Path) -> None:
     html = splash_html(tmp_path / "downly.log")
     assert "#F6F7FB" in html
     assert "#0B0D12" not in html
+
+
+def test_build_browser_args_forces_software_rendering():
+    from app.desktop import build_browser_args
+    args = build_browser_args("")
+    assert "--disable-gpu" in args
+    assert "--disable-gpu-compositing" in args
+    assert "--use-angle=swiftshader" in args
+    # existing user flags preserved, no duplicates
+    args2 = build_browser_args("--disable-gpu --foo=1")
+    assert args2.split().count("--disable-gpu") == 1
+    assert "--foo=1" in args2
+
+
+def test_paint_marker_stale_detection(tmp_path, monkeypatch):
+    import app.desktop as d
+    monkeypatch.setattr(d, "data_dir", lambda: tmp_path)
+    assert d.check_and_set_paint_marker() is False  # first launch
+    assert d.check_and_set_paint_marker() is True   # never cleared = stale
+    d.clear_paint_marker()
+    assert d.check_and_set_paint_marker() is False
