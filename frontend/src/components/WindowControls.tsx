@@ -12,6 +12,7 @@ import { Copy, Minus, Square, X } from "lucide-react";
  */
 
 interface PywebviewApi {
+  window_mode?: () => Promise<string>;
   minimize: () => Promise<void>;
   toggle_maximize: () => Promise<boolean>;
   is_maximized: () => Promise<boolean>;
@@ -43,7 +44,15 @@ export function useDesktopWindow(): DesktopWindow {
   useEffect(() => {
     const sync = () => {
       const api = desktopApi();
-      setIsDesktop(Boolean(api));
+      if (api?.window_mode) {
+        // Native title bar present (v1.3.2+): hide custom controls.
+        api
+          .window_mode()
+          .then((mode) => setIsDesktop(mode === "frameless"))
+          .catch(() => setIsDesktop(false));
+      } else {
+        setIsDesktop(Boolean(api));
+      }
       if (api) {
         api
           .is_maximized()
