@@ -148,3 +148,34 @@ def test_self_test_flags_missing_frontend_assets(tmp_path: Path) -> None:
         make_settings(), dist, tmp_path / "downly.log"
     )
     assert any("assets missing" in p for p in problems)
+
+
+def test_window_is_native_framed_with_light_background() -> None:
+    """v1.3.2: frameless+WebView2 painted pure black on owner machines."""
+    import inspect
+
+    src = inspect.getsource(desktop.run_app_window)
+    assert "frameless=False" in src
+    assert "frameless=True" not in src
+    assert 'background_color="#F6F7FB"' in src
+    assert "#0B0D12" not in src
+
+
+def test_watchdog_is_time_based_and_fast() -> None:
+    import inspect
+
+    src = inspect.getsource(desktop.run_app_window)
+    # 10s first check, not the old 35-60s; purely time-based wait on the
+    # app heartbeat event (works even if splash JS never runs).
+    assert "timeout=10 if attempt == 0 else 20" in src
+    assert "timeout=35" not in src
+
+
+def test_window_api_reports_native_mode() -> None:
+    assert WindowApi(url=BASE_URL).window_mode() == "native"
+
+
+def test_splash_is_light_not_black(tmp_path: Path) -> None:
+    html = splash_html(tmp_path / "downly.log")
+    assert "#F6F7FB" in html
+    assert "#0B0D12" not in html
