@@ -61,6 +61,27 @@ function Invoke-Checked([scriptblock]$Command, [string]$ErrorMessage) {
     if ($LASTEXITCODE -ne 0) { throw $ErrorMessage }
 }
 
+# ------------------------------------------------------------------ version
+# Stamp the release version into the app so About/health/log/exe properties
+# all report the real version (previously hardcoded 1.0.0 everywhere, so
+# nobody could tell which version was actually installed).
+Write-Step "Stamping version $Version"
+$versionParts = $Version.Split(".")
+while ($versionParts.Count -lt 3) { $versionParts += "0" }
+$versionTuple = ($versionParts[0..2] -join ", ") + ", 0"
+@"
+"""Single source of truth for the DOWNLY version (stamped by build)."""
+
+APP_VERSION = "$Version"
+"@ | Set-Content -Path (Join-Path $Backend "app\version.py") -Encoding utf8
+$versionInfo = Get-Content (Join-Path $Root "packaging\version_info.txt") -Raw
+$versionInfo = $versionInfo -replace "filevers=\([0-9, ]+\)", "filevers=($versionTuple)"
+$versionInfo = $versionInfo -replace "prodvers=\([0-9, ]+\)", "prodvers=($versionTuple)"
+$versionInfo = $versionInfo -replace "StringStruct\('FileVersion', '[^']+'\)", "StringStruct('FileVersion', '$Version.0')"
+$versionInfo = $versionInfo -replace "StringStruct\('ProductVersion', '[^']+'\)", "StringStruct('ProductVersion', '$Version')"
+Set-Content -Path (Join-Path $Root "packaging\version_info.txt") -Value $versionInfo -Encoding utf8
+$env:VITE_APP_VERSION = $Version
+
 # ------------------------------------------------------------------ toolchain
 if (-not (Test-Path $VenvPython)) {
     Write-Step "Creating backend virtual environment (Python 3.12)"
