@@ -1,0 +1,150 @@
+"""Regression tests for the pure-black frameless window bug.
+
+The window used to navigate straight to the app URL on a near-black
+background: any WebView2 paint/navigation failure (or a stale
+runtime.json pointing at a dead server) left a huge black window with
+no controls. Now: splash-first window, JS heartbeat watchdog, frontend
+verification before navigation, stale-instance check.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app import desktop
+from app.core.config import Settings
+from app.desktop import (
+    WindowApi,
+    create_desktop_app,
+    splash_html,
+    verify_frontend,
+)
+
+SECRET = "test-secret-for-downly-desktop-tests-0123456789"
+BASE_URL = "http://127.0.0.1:8123"
+
+
+def make_dist(tmp_path: Path, *, with_assets: bool = True) -> Path:
+    dist = tmp_path / "frontend_dist"
+    (dist / "assets").mkdir(parents=True)
+    asset_tags = (
+        '<script type="module" src="/assets/app.js"></script>'
+        '<link rel="stylesheet" href="/assets/app.css">'
+        if with_assets
+        else ""
+    )
+    (dist / "index.html").write_text(
+        f'<!doctype html><div id="root">DOWNLY</div>{asset_tags}', encoding="utf-8"
+    )
+    if with_assets:
+        (dist / "assets" / "app.js").write_text("console.log('downly');", encoding="utf-8")
+        (dist / "assets" / "app.css").write_text("body{}", encoding="utf-8")
+    return dist
+
+
+def make_settings() -> Settings:
+    return Settings(
+        app_env="production",
+        downly_signing_secret=SECRET,
+        cors_origins=f"{BASE_URL},http://localhost:8123",
+        rate_limit_requests=1000,
+    )
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, text: str = "", content: bytes = b"x"):
+        self.status_code = status_code
+        self.text = text
+        self.content = content
+
+
+def _patch_httpx(monkeypatch, handler) -> None:
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url):
+            return handler(url)
+
+    monkeypatch.setattr(desktop.httpx, "Client", FakeClient)
+
+
+def test_verify_frontend_ok_when_shell_and_assets_served(monkeypatch) -> None:
+    def handler(url: str):
+        if url.endswith("/"):
+            return _FakeResponse(
+                200,
+                '<div id="root"></div><script src="/assets/app.js"></script>'
+                '<link href="/assets/app.css">',
+            )
+        return _FakeResponse(200, "asset")
+
+    _patch_httpx(monkeypatch, handler)
+    ok, detail = verify_frontend(BASE_URL)
+    assert ok, detail
+
+
+def test_verify_frontend_fails_on_dead_server(monkeypatch) -> None:
+    def handler(url: str):
+        raise desktop.httpx.ConnectError("refused")
+
+    _patch_httpx(monkeypatch, handler)
+    ok, detail = verify_frontend(BASE_URL)
+    assert not ok
+    assert "unreachable" in detail
+
+
+def test_verify_frontend_fails_on_missing_asset(monkeypatch) -> None:
+    def handler(url: str):
+        if url.endswith("/"):
+            return _FakeResponse(200, '<div id="root"></div><script src="/assets/gone.js"></script>')
+        return _FakeResponse(404, "", b"")
+
+    _patch_httpx(monkeypatch, handler)
+    ok, detail = verify_frontend(BASE_URL)
+    assert not ok
+    assert "gone.js" in detail
+
+
+def test_splash_is_visible_closable_and_reports_heartbeat(tmp_path: Path) -> None:
+    html = splash_html(tmp_path / "downly.log")
+    assert "DOWN" in html and "Starting DOWNLY" in html
+    assert "ui_ready('splash')" in html
+    assert "pywebview-drag-region" in html
+    assert 'id="close"' in html
+    assert "__downlyError" in html
+    assert "downly.log" in html
+
+
+def test_window_api_heartbeat_events() -> None:
+    api = WindowApi(url=BASE_URL)
+    assert not api.splash_ready.is_set() and not api.app_ready.is_set()
+    api.ui_ready("splash")
+    assert api.splash_ready.is_set() and not api.app_ready.is_set()
+    api.ui_ready("app")
+    assert api.app_ready.is_set()
+
+
+def test_desktop_app_serves_shell_with_assets(tmp_path: Path) -> None:
+    app = create_desktop_app(make_settings(), make_dist(tmp_path))
+    with TestClient(app, base_url=BASE_URL) as client:
+        index = client.get("/")
+        assert index.status_code == 200
+        assert 'id="root"' in index.text
+        assert client.get("/assets/app.js").status_code == 200
+        assert client.get("/assets/app.css").status_code == 200
+
+
+def test_self_test_flags_missing_frontend_assets(tmp_path: Path) -> None:
+    dist = make_dist(tmp_path, with_assets=False)
+    problems = desktop.run_self_test_checks(
+        make_settings(), dist, tmp_path / "downly.log"
+    )
+    assert any("assets missing" in p for p in problems)
