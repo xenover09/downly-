@@ -8,7 +8,7 @@
 #endif
 
 #define AppName "DOWNLY"
-#define AppPublisher "xenover09"
+#define AppPublisher "Xenover !"
 #define AppURL "https://github.com/xenover09/downly-"
 #define AppExeName "DOWNLY.exe"
 
@@ -35,6 +35,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 CloseApplications=yes
+CloseApplicationsFilter=DOWNLY.exe
 RestartApplications=no
 
 [Languages]
@@ -54,6 +55,24 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename:
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[InstallDelete]
+; Remove the previous version's payload first so stale modules from an older
+; install can never survive an upgrade and get loaded instead of new code.
+Type: filesandordirs; Name: "{app}\_internal"
+
+[Code]
+// CloseApplications (Restart Manager) does not reliably stop a tray app.
+// Force-close any running DOWNLY before replacing files, otherwise the old
+// exe stays locked/alive and the user keeps running the old version.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec('taskkill.exe', '/IM DOWNLY.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+  Result := '';
+end;
 
 [UninstallDelete]
 ; Remove runtime leftovers the app may create next to the executable.

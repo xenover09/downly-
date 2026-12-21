@@ -18,7 +18,7 @@ VSVersionInfo(
         StringTable(
           '040904B0',
           [
-            StringStruct('CompanyName', 'DOWNLY'),
+            StringStruct('CompanyName', 'Xenover !'),
             StringStruct('FileDescription', 'DOWNLY - Media Downloader'),
             StringStruct('FileVersion', '1.0.0.0'),
             StringStruct('InternalName', 'DOWNLY'),
