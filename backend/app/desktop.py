@@ -554,8 +554,8 @@ class WindowApi:
         self._created_at = time.monotonic()
 
     def window_mode(self) -> str:
-        """'native' = OS title bar present; frontend hides custom controls."""
-        return "native"
+        """'frameless' = no OS title bar; frontend shows custom controls."""
+        return "frameless"
 
     def ui_ready(self, source: str = "app") -> None:
         """Heartbeat from JS: the page loaded and JavaScript is running."""
@@ -634,7 +634,7 @@ def splash_html(log_path: Optional[Path] = None) -> str:
     """
     log_line = f"<p class='log'>Log: {log_path}</p>" if log_path else ""
     return f"""<!doctype html><html><head><meta charset="utf-8">
-<title>DOWNLY</title><style>
+<title>Downly</title><style>
   *{{box-sizing:border-box}} body{{margin:0;height:100vh;display:flex;flex-direction:column;
   font-family:'Segoe UI',system-ui,sans-serif;background:#F6F7FB;color:#111827}}
   header{{display:flex;justify-content:flex-end;padding:10px 14px}}
@@ -652,10 +652,10 @@ def splash_html(log_path: Optional[Path] = None) -> str:
 <header class="pywebview-drag-region"><button id="close" title="Close">&#10005;</button></header>
 <main id="loading" class="pywebview-drag-region">
   <div class="logo">DOWN<span>LY</span></div><div class="spin"></div>
-  <div class="sub">Starting DOWNLY v{APP_VERSION}&hellip;</div>{log_line}
+  <div class="sub">Starting Downly v{APP_VERSION}&hellip;</div>{log_line}
 </main>
 <main id="error">
-  <div class="logo">DOWNLY could not load</div>
+  <div class="logo">Downly could not load</div>
   <div class="sub" id="error-text">The app window could not load its interface.</div>
   {log_line}
   <div class="row"><button id="browser">Open in browser instead</button>
@@ -775,16 +775,18 @@ def run_app_window(
             # visible, never a black void.
             background_color="#F6F7FB",
             text_select=True,
-            # Native title bar (v1.3.2): frameless + WebView2 painted a
-            # pure-black window on owner/friend machines even for the
-            # splash page. A working app beats a frameless black screen;
-            # the frontend hides its custom controls in native mode.
-            frameless=False,
+            # Frameless custom window (restored v1.4.0 per owner): no
+            # white native title bar; minimize/maximize/close live in the
+            # app header (WindowControls) and the header is the drag
+            # region. Black-paint protection comes from the light
+            # background, software-rendering args, brief branded splash,
+            # paint watchdog and error dialog -- not from a native frame.
+            frameless=True,
             easy_drag=False,
             js_api=window_api,
         )
         window_api._attach(window)
-        logger.info("Native window created (frameless=False) at t=0")
+        logger.info("Frameless window created (frameless=True) at t=0")
         _events = getattr(window, "events", None)
         if _events is not None:
             for _name in ("before_show", "shown", "loaded", "closing"):
@@ -801,8 +803,10 @@ def run_app_window(
 
         def loader() -> None:
             """Verify the UI is really served, then navigate to it."""
-            if not window_api.splash_ready.wait(timeout=3):
-                logger.warning("Splash heartbeat not received; WebView2 may not be painting")
+            # Brief splash only: verify + navigate immediately so the
+            # Home Page appears without an unnecessary loading screen.
+            if not window_api.splash_ready.wait(timeout=0.5):
+                logger.info("Splash heartbeat not yet received; verifying frontend anyway")
             ok, detail = False, "not checked"
             for _ in range(20):
                 ok, detail = verify_frontend(url)

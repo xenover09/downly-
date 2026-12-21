@@ -5,4 +5,4 @@ version resource) at packaging time so the installed app, the About page,
 the health endpoint and the log all report the real release version.
 """
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
