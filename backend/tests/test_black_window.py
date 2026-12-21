@@ -115,7 +115,7 @@ def test_verify_frontend_fails_on_missing_asset(monkeypatch) -> None:
 
 def test_splash_is_visible_closable_and_reports_heartbeat(tmp_path: Path) -> None:
     html = splash_html(tmp_path / "downly.log")
-    assert "DOWN" in html and "Starting DOWNLY" in html
+    assert "DOWN" in html and "Starting Downly" in html
     assert "ui_ready('splash')" in html
     assert "pywebview-drag-region" in html
     assert 'id="close"' in html
@@ -150,13 +150,13 @@ def test_self_test_flags_missing_frontend_assets(tmp_path: Path) -> None:
     assert any("assets missing" in p for p in problems)
 
 
-def test_window_is_native_framed_with_light_background() -> None:
-    """v1.3.2: frameless+WebView2 painted pure black on owner machines."""
+def test_window_is_frameless_with_light_background() -> None:
+    """v1.4.0: frameless custom window restored, light bg anti-black."""
     import inspect
 
     src = inspect.getsource(desktop.run_app_window)
-    assert "frameless=False" in src
-    assert "frameless=True" not in src
+    assert "frameless=True" in src
+    assert "frameless=False" not in src
     assert 'background_color="#F6F7FB"' in src
     assert "#0B0D12" not in src
 
@@ -171,8 +171,8 @@ def test_watchdog_is_time_based_and_fast() -> None:
     assert "timeout=35" not in src
 
 
-def test_window_api_reports_native_mode() -> None:
-    assert WindowApi(url=BASE_URL).window_mode() == "native"
+def test_window_api_reports_frameless_mode() -> None:
+    assert WindowApi(url=BASE_URL).window_mode() == "frameless"
 
 
 def test_splash_is_light_not_black(tmp_path: Path) -> None:
