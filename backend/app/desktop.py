@@ -196,6 +196,34 @@ def acquire_single_instance() -> Optional[int]:
     return int(handle)
 
 
+def verify_frontend(url: str, timeout: float = 5.0) -> tuple[bool, str]:
+    """Check the local server really serves the UI shell and its assets.
+
+    A window pointed at a dead/stale server (or a package missing its
+    frontend) otherwise shows as a pure black frameless window with no
+    controls. Returns (ok, human-readable detail for the log/dialog).
+    """
+    import re
+
+    try:
+        with httpx.Client(trust_env=False, timeout=timeout) as client:
+            index = client.get(f"{url}/")
+            if index.status_code != 200:
+                return False, f"GET / returned HTTP {index.status_code}"
+            if 'id="root"' not in index.text:
+                return False, "index page has no app root element"
+            assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', index.text)
+            if not assets:
+                return False, "index page references no JS/CSS assets"
+            for asset in assets:
+                response = client.get(f"{url}{asset}")
+                if response.status_code != 200 or not response.content:
+                    return False, f"GET {asset} returned HTTP {response.status_code}"
+    except httpx.HTTPError as exc:
+        return False, f"local server unreachable: {exc}"
+    return True, f"UI shell + {len(assets)} assets OK"
+
+
 def open_existing_instance(timeout: float = 12.0) -> None:
     """Open the already-running instance, waiting briefly if it is still booting."""
     deadline = time.monotonic() + timeout
@@ -228,6 +256,24 @@ def open_existing_instance(timeout: float = 12.0) -> None:
         )
         return
     if url.startswith(f"http://{HOST}:"):
+        # Never point a frameless window at a dead server: that is exactly
+        # the pure-black window users reported after upgrades, when
+        # runtime.json still named a port whose server was gone.
+        ok, detail = verify_frontend(url)
+        logger.info("Existing instance check %s -> ok=%s (%s)", url, ok, detail)
+        if not ok:
+            try:
+                runtime_file().unlink()
+            except OSError:
+                pass
+            show_message(
+                APP_NAME,
+                "DOWNLY is already running but its window is not responding.\n\n"
+                "Right-click the DOWNLY tray icon, choose Quit DOWNLY, then "
+                "start DOWNLY again.",
+                error=True,
+            )
+            return
         # Show the already-running instance in a native app window, not the
         # system browser. Closing this window does not stop the server,
         # which belongs to the first instance.
@@ -422,10 +468,27 @@ class WindowApi:
     is kept in a private attribute so pywebview never tries to serialize it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, url: str = "") -> None:
         self._window: Any = None
         self._maximized = False
         self._lock = threading.Lock()
+        self._url = url
+        # Set by JS (splash page, then the real app) so a watchdog can tell
+        # "WebView2 painted and ran JS" apart from a black window.
+        self.splash_ready = threading.Event()
+        self.app_ready = threading.Event()
+
+    def ui_ready(self, source: str = "app") -> None:
+        """Heartbeat from JS: the page loaded and JavaScript is running."""
+        logger.info("UI heartbeat received from %s", source)
+        if source == "splash":
+            self.splash_ready.set()
+        else:
+            self.app_ready.set()
+
+    def open_in_browser(self) -> None:
+        if self._url:
+            webbrowser.open(self._url)
 
     def _attach(self, window: Any) -> None:
         with self._lock:
@@ -478,11 +541,85 @@ class WindowApi:
             window.destroy()
 
 
-def run_app_window(url: str, app_window: Optional[AppWindow] = None) -> bool:
+def splash_html(log_path: Optional[Path] = None) -> str:
+    """Visible loading page shown before the real UI navigates in.
+
+    The frameless window used to navigate straight to the app URL on a
+    near-black background: any WebView2 paint/navigation failure left a
+    huge pure-black window with no controls and no way to close it.
+    This splash is always visible, draggable and closable, reports a JS
+    heartbeat, and can turn into a clear error page.
+    """
+    log_line = f"<p class='log'>Log: {log_path}</p>" if log_path else ""
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<title>DOWNLY</title><style>
+  *{{box-sizing:border-box}} body{{margin:0;height:100vh;display:flex;flex-direction:column;
+  font-family:'Segoe UI',system-ui,sans-serif;background:#0B0D12;color:#F1F5F9}}
+  header{{display:flex;justify-content:flex-end;padding:10px 14px}}
+  button{{background:rgba(255,255,255,.08);color:#F1F5F9;border:1px solid rgba(255,255,255,.18);
+  border-radius:8px;padding:6px 14px;cursor:pointer;font-size:13px}}
+  button:hover{{background:rgba(255,255,255,.16)}} #close:hover{{background:#DC2626}}
+  main{{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}}
+  .logo{{font-size:34px;font-weight:800;letter-spacing:2px}} .logo span{{color:#8B6CFF}}
+  .sub{{color:#94A3B8;font-size:14px;max-width:520px;line-height:1.5}}
+  .spin{{width:34px;height:34px;border-radius:50%;border:3px solid rgba(255,255,255,.15);
+  border-top-color:#8B6CFF;animation:s 0.9s linear infinite}} @keyframes s{{to{{transform:rotate(360deg)}}}}
+  .log{{color:#64748B;font-size:12px;word-break:break-all}} .row{{display:flex;gap:10px}}
+  #error{{display:none}} #error .logo{{color:#F87171}}
+</style></head><body>
+<header class="pywebview-drag-region"><button id="close" title="Close">&#10005;</button></header>
+<main id="loading" class="pywebview-drag-region">
+  <div class="logo">DOWN<span>LY</span></div><div class="spin"></div>
+  <div class="sub">Starting DOWNLY v{APP_VERSION}&hellip;</div>{log_line}
+</main>
+<main id="error">
+  <div class="logo">DOWNLY could not load</div>
+  <div class="sub" id="error-text">The app window could not load its interface.</div>
+  {log_line}
+  <div class="row"><button id="browser">Open in browser instead</button>
+  <button id="close2">Close</button></div>
+</main>
+<script>
+  function ready(){{ if (window.pywebview && window.pywebview.api) window.pywebview.api.ui_ready('splash'); }}
+  window.addEventListener('pywebviewready', ready); ready();
+  function closeWin(){{ if (window.pywebview && window.pywebview.api) window.pywebview.api.close(); }}
+  document.getElementById('close').onclick = closeWin;
+  document.getElementById('close2').onclick = closeWin;
+  document.getElementById('browser').onclick = function(){{
+    if (window.pywebview && window.pywebview.api) window.pywebview.api.open_in_browser();
+  }};
+  window.__downlyError = function(msg){{
+    document.getElementById('loading').style.display = 'none';
+    document.getElementById('error').style.display = 'flex';
+    if (msg) document.getElementById('error-text').textContent = msg;
+  }};
+</script></body></html>"""
+
+
+def _window_size(webview: Any) -> tuple[int, int]:
+    """1280x820, clamped so the window never overflows a small screen."""
+    width, height = 1280, 820
+    try:
+        screens = getattr(webview, "screens", None) or []
+        if screens:
+            screen = screens[0]
+            width = max(800, min(width, int(screen.width) - 40))
+            height = max(560, min(height, int(screen.height) - 60))
+    except Exception:
+        logger.debug("Screen size unavailable; using default window size", exc_info=True)
+    return width, height
+
+
+def run_app_window(
+    url: str,
+    app_window: Optional[AppWindow] = None,
+    log_path: Optional[Path] = None,
+) -> bool:
     """Open DOWNLY in a native app window. Blocks until the window closes.
 
     Returns True when the native window ran, False when it could not be
-    created (missing WebView2 runtime or pywebview unavailable) so the
+    created (missing WebView2 runtime or pywebview unavailable) or when
+    the UI never painted and the user chose the browser fallback, so the
     caller can fall back to the system browser with a clear message.
     """
     if os.name == "nt" and not is_webview2_installed():
@@ -506,14 +643,38 @@ def run_app_window(url: str, app_window: Optional[AppWindow] = None) -> bool:
         logger.exception("pywebview is unavailable")
         return False
 
+    # WebView2 GPU compositing paints a pure-black window on some
+    # drivers/machines; software rendering is plenty for this UI.
+    existing_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+    if "--disable-gpu" not in existing_args:
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+            existing_args + " --disable-gpu"
+        ).strip()
+
+    # Known writable WebView2 user-data folder (pywebview's private-mode
+    # default is an uncreated temp path that can collide with leftovers).
+    storage_path: Optional[str] = None
     try:
-        window_api = WindowApi()
+        storage_dir = data_dir() / "webview2"
+        storage_dir.mkdir(parents=True, exist_ok=True)
+        storage_path = str(storage_dir)
+    except OSError:
+        logger.warning("Could not create WebView2 storage dir; using default", exc_info=True)
+    logger.info(
+        "Opening app window url=%s webview2_installed=%s storage=%s log=%s",
+        url, is_webview2_installed(), storage_path, log_path,
+    )
+
+    fallback = {"requested": False}
+    try:
+        window_api = WindowApi(url=url)
+        width, height = _window_size(webview)
         window = webview.create_window(
             APP_NAME,
-            url,
-            width=1280,
-            height=820,
-            min_size=(960, 640),
+            html=splash_html(log_path),
+            width=width,
+            height=height,
+            min_size=(800, 560),
             background_color="#0B0D12",
             text_select=True,
             # No native title bar: the app header is the title bar. It carries
@@ -526,16 +687,87 @@ def run_app_window(url: str, app_window: Optional[AppWindow] = None) -> bool:
         window_api._attach(window)
         if app_window is not None:
             app_window.attach(window)
+
+        def loader() -> None:
+            """Verify the UI is really served, then navigate to it."""
+            if not window_api.splash_ready.wait(timeout=15):
+                logger.warning("Splash heartbeat not received; WebView2 may not be painting")
+            ok, detail = False, "not checked"
+            for _ in range(20):
+                ok, detail = verify_frontend(url)
+                if ok:
+                    break
+                time.sleep(0.5)
+            logger.info("Frontend verification ok=%s (%s)", ok, detail)
+            try:
+                if ok:
+                    window.load_url(url)
+                else:
+                    window.evaluate_js(
+                        "window.__downlyError && window.__downlyError("
+                        + json.dumps(
+                            "DOWNLY's interface could not be loaded from its "
+                            f"local server ({detail}). Try Open in browser, "
+                            "or quit DOWNLY from the tray and start it again."
+                        )
+                        + ")"
+                    )
+            except Exception:
+                logger.exception("Could not navigate app window")
+
+        def watchdog() -> None:
+            """Never leave the user staring at a black window.
+
+            If neither the splash nor the app reports a JS heartbeat, the
+            WebView2 surface is not painting/running. A native dialog is
+            visible even then; Yes closes the window and the caller opens
+            the system browser instead.
+            """
+            if window_api.app_ready.wait(timeout=35):
+                return
+            if window_api.splash_ready.is_set():
+                # Splash painted but the app did not: give it a little
+                # longer, then offer the fallback once.
+                if window_api.app_ready.wait(timeout=25):
+                    return
+            logger.error("UI heartbeat timeout: splash=%s app=%s",
+                         window_api.splash_ready.is_set(), window_api.app_ready.is_set())
+            wants_browser = ask_yes_no(
+                APP_NAME,
+                "DOWNLY's app window is not displaying its interface "
+                "(black/blank window).\n\n"
+                "Click Yes to open DOWNLY in your web browser instead.\n"
+                "Click No to keep waiting in the app window."
+                + (f"\n\nLog file:\n{log_path}" if log_path else ""),
+            )
+            if wants_browser and not window_api.app_ready.is_set():
+                fallback["requested"] = True
+                try:
+                    window.destroy()
+                except Exception:
+                    pass
+
+        threading.Thread(target=loader, name="downly-window-loader", daemon=True).start()
+        threading.Thread(target=watchdog, name="downly-window-watchdog", daemon=True).start()
+
         icon = icon_path()
+        start_kwargs: dict[str, Any] = {"private_mode": False}
+        if storage_path:
+            start_kwargs["storage_path"] = storage_path
         try:
-            webview.start(icon=str(icon) if icon else None)
+            webview.start(icon=str(icon) if icon else None, **start_kwargs)
         except TypeError:
-            webview.start()
+            try:
+                webview.start(**start_kwargs)
+            except TypeError:
+                webview.start()
     except Exception:
         logger.exception("Native app window failed")
         return False
+    if fallback["requested"]:
+        logger.warning("User chose browser fallback after black-window watchdog")
+        return False
     return True
-
 
 def start_tray(
     url: str,
@@ -593,7 +825,9 @@ def run_without_window(url: str) -> None:
     )
 
 
-def run_self_test_checks(settings: Settings, dist_dir: Path, log_path: Path) -> list[str]:
+def run_self_test_checks(
+    settings: Settings, dist_dir: Path, log_path: Path, url: Optional[str] = None
+) -> list[str]:
     """Packaged-build diagnostics: version, ffmpeg, node, frontend, log.
 
     Returns a list of problems (empty = healthy). In a frozen build a
@@ -613,6 +847,17 @@ def run_self_test_checks(settings: Settings, dist_dir: Path, log_path: Path) -> 
     print(f"  frontend : {dist_dir} ({'ok' if (dist_dir / 'index.html').is_file() else 'MISSING'})")
     if not (dist_dir / "index.html").is_file():
         problems.append("frontend dist missing")
+    else:
+        assets = sorted((dist_dir / "assets").glob("*")) if (dist_dir / "assets").is_dir() else []
+        print(f"  assets   : {len(assets)} file(s) in {dist_dir / 'assets'}")
+        if not any(a.suffix == ".js" for a in assets) or not any(a.suffix == ".css" for a in assets):
+            problems.append("frontend JS/CSS assets missing")
+    if url:
+        # The exact check the window loader runs: shell + assets over HTTP.
+        ok, detail = verify_frontend(url)
+        print(f"  ui http  : {url} -> {'ok' if ok else 'FAILED'} ({detail})")
+        if not ok:
+            problems.append(f"frontend not served: {detail}")
     for label, path, args in (("ffmpeg", ffmpeg, ["-version"]), ("node", node, ["--version"])):
         if not path:
             print(f"  {label:<9}: NOT FOUND")
@@ -680,6 +925,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         logger.info("ffmpeg=%s node=%s bin_dir=%s",
                     resolve_ffmpeg_path(settings), resolve_node_path(), bin_dir)
+        logger.info(
+            "frontend_dir=%s index_exists=%s webview2_installed=%s log=%s",
+            dist_dir, (dist_dir / "index.html").is_file(), is_webview2_installed(), log_path,
+        )
         app = create_desktop_app(settings, dist_dir)
 
         server, thread = start_server(app, port)
@@ -699,7 +948,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         tray = None
         try:
             if args.self_test:
-                problems = run_self_test_checks(settings, dist_dir, log_path)
+                problems = run_self_test_checks(settings, dist_dir, log_path, url=url)
                 if problems:
                     logger.error("Self-test FAILED: %s", problems)
                     print(f"DOWNLY self-test FAILED: {'; '.join(problems)}")
@@ -726,7 +975,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         )
                     except Exception:
                         logger.exception("System tray unavailable; continuing without it")
-                if not run_app_window(url, app_window):
+                if not run_app_window(url, app_window, log_path=log_path):
                     logger.warning("Falling back to the system browser")
                     run_without_window(url)
         finally:
