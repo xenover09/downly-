@@ -1,13 +1,16 @@
 """Windows desktop launcher for DOWNLY.
 
 Runs the FastAPI backend and the pre-built React frontend from a single local
-process, binds to loopback only, and wires up the bundled FFmpeg/Node.js
-runtimes. Intended to be packaged with PyInstaller; also works from a source
-checkout for development/testing.
+process, binds to loopback only, wires up the bundled FFmpeg/Node.js
+runtimes, and shows the UI in a native app window (pywebview/WebView2).
+The system browser is only a last-resort fallback when the native window
+cannot be created. Intended to be packaged with PyInstaller; also works
+from a source checkout for development/testing.
 """
 
 from __future__ import annotations
 
+import argparse
 import ctypes
 import json
 import logging
@@ -130,6 +133,50 @@ def show_message(title: str, message: str, *, error: bool = False) -> None:
         logger.info("%s: %s", title, message)
 
 
+WEBVIEW2_DOWNLOAD_URL = "https://developer.microsoft.com/en-us/microsoft-edge/webview2/"
+_WEBVIEW2_CLIENT_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+
+def ask_yes_no(title: str, message: str) -> bool:
+    """Native Yes/No dialog; returns True when the user picks Yes."""
+    if os.name != "nt":
+        logger.info("%s: %s", title, message)
+        return False
+    # MB_YESNO | MB_ICONINFORMATION
+    try:
+        result = ctypes.windll.user32.MessageBoxW(None, message, title, 0x00000004 | 0x00000040)
+    except Exception:  # pragma: no cover - defensive
+        logger.info("%s: %s", title, message)
+        return False
+    return result == 6  # IDYES
+
+
+def is_webview2_installed() -> bool:
+    """Check the Edge WebView2 runtime registration (Windows only).
+
+    The runtime registers its version under the EdgeUpdate Clients key in
+    either HKLM (per-machine) or HKCU (per-user). Non-Windows platforms
+    return True so the native window attempt is not blocked there.
+    """
+    if os.name != "nt":
+        return True
+    try:
+        import winreg
+    except ImportError:  # pragma: no cover - Windows always ships winreg
+        return True
+    key_path = rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_CLIENT_GUID}"
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for path in (key_path, key_path.replace(r"SOFTWARE\WOW6432Node", "SOFTWARE")):
+            try:
+                with winreg.OpenKey(hive, path) as key:
+                    version, _ = winreg.QueryValueEx(key, "pv")
+                if version and str(version) != "0.0.0.0":
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 # -------------------------------------------------------------- single instance
 def acquire_single_instance() -> Optional[int]:
     """Return a mutex handle, or None when another instance is already running."""
@@ -162,7 +209,12 @@ def open_existing_instance(timeout: float = 12.0) -> None:
             break
         time.sleep(0.25)
     if url.startswith(f"http://{HOST}:"):
-        webbrowser.open(url)
+        # Show the already-running instance in a native app window, not the
+        # system browser. Closing this window does not stop the server,
+        # which belongs to the first instance.
+        if not run_app_window(url):
+            logger.warning("Native window unavailable; falling back to the browser")
+            webbrowser.open(url)
 
 
 # ------------------------------------------------------------------ runtime env
@@ -301,13 +353,102 @@ def start_server(app: FastAPI, port: int) -> tuple[uvicorn.Server, threading.Thr
     return server, thread
 
 
-def run_tray(
+class AppWindow:
+    """Handle to the native pywebview window (created on the main thread)."""
+
+    def __init__(self) -> None:
+        self.window: Any = None
+        self._lock = threading.Lock()
+
+    def attach(self, window: Any) -> None:
+        with self._lock:
+            self.window = window
+
+    def show(self) -> bool:
+        with self._lock:
+            window = self.window
+        if window is None:
+            return False
+        try:
+            window.restore()
+        except Exception:
+            pass
+        try:
+            window.show()
+            return True
+        except Exception:
+            logger.exception("Could not show the DOWNLY window")
+            return False
+
+    def destroy(self) -> None:
+        with self._lock:
+            window = self.window
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+
+def run_app_window(url: str, app_window: Optional[AppWindow] = None) -> bool:
+    """Open DOWNLY in a native app window. Blocks until the window closes.
+
+    Returns True when the native window ran, False when it could not be
+    created (missing WebView2 runtime or pywebview unavailable) so the
+    caller can fall back to the system browser with a clear message.
+    """
+    if os.name == "nt" and not is_webview2_installed():
+        logger.warning("Microsoft Edge WebView2 runtime not found")
+        wants_download = ask_yes_no(
+            APP_NAME,
+            "DOWNLY needs the free Microsoft Edge WebView2 runtime to open "
+            "in its own app window, and it is not installed on this PC.\n\n"
+            "Click Yes to open the free download page, install it, then "
+            "start DOWNLY again.\n\n"
+            "Click No to use DOWNLY in your web browser this time instead.",
+        )
+        if wants_download:
+            webbrowser.open(WEBVIEW2_DOWNLOAD_URL)
+            return True  # User chose to install; do not also open the app.
+        return False
+
+    try:
+        import webview
+    except Exception:
+        logger.exception("pywebview is unavailable")
+        return False
+
+    try:
+        window = webview.create_window(
+            APP_NAME,
+            url,
+            width=1280,
+            height=820,
+            min_size=(960, 640),
+            background_color="#0B0D12",
+            text_select=True,
+        )
+        if app_window is not None:
+            app_window.attach(window)
+        icon = icon_path()
+        try:
+            webview.start(icon=str(icon) if icon else None)
+        except TypeError:
+            webview.start()
+    except Exception:
+        logger.exception("Native app window failed")
+        return False
+    return True
+
+
+def start_tray(
     url: str,
     log_path: Path,
+    app_window: AppWindow,
     downloads_dir: Optional[Path] = None,
     downloads_resolver: Optional[Callable[[], Path]] = None,
-) -> None:
-    """Run the system tray icon (blocks until the user quits)."""
+) -> Any:
+    """Start the system tray icon in the background; returns the icon or None."""
     import pystray
     from PIL import Image
 
@@ -315,7 +456,9 @@ def run_tray(
     image = Image.open(icon_file) if icon_file else Image.new("RGB", (64, 64), "#0B0D12")
 
     def open_app(icon, item) -> None:  # noqa: ANN001
-        webbrowser.open(url)
+        if not app_window.show():
+            # Window is gone (or never created): reopen it natively.
+            threading.Thread(target=run_app_window, args=(url, app_window), daemon=True).start()
 
     def open_downloads(icon, item) -> None:  # noqa: ANN001
         if downloads_resolver is not None:
@@ -330,6 +473,7 @@ def run_tray(
 
     def quit_app(icon, item) -> None:  # noqa: ANN001
         icon.stop()
+        app_window.destroy()
 
     menu = pystray.Menu(
         pystray.MenuItem("Open DOWNLY", open_app, default=True),
@@ -339,27 +483,52 @@ def run_tray(
         pystray.MenuItem("Quit DOWNLY", quit_app),
     )
     tray = pystray.Icon(APP_NAME, image, "DOWNLY - Download your media", menu)
-    tray.run()
+    tray.run_detached()
+    return tray
 
 
-def run_without_tray(url: str) -> None:
-    """Fallback when pystray is unavailable: block until the user dismisses."""
+def run_without_window(url: str) -> None:
+    """Last-resort fallback: open the browser and block until dismissed."""
+    webbrowser.open(url)
     show_message(
         APP_NAME,
-        f"DOWNLY is running at:\n{url}\n\nClick OK to stop DOWNLY.",
+        "DOWNLY could not open its app window, so it opened in your web "
+        f"browser instead:\n{url}\n\nClick OK to stop DOWNLY.",
     )
 
 
-def main() -> int:
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="DOWNLY", description="DOWNLY desktop application")
+    parser.add_argument(
+        "--no-window",
+        action="store_true",
+        help="Run the local server only, without opening the app window (testing/automation).",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Start the local server, verify it answers, then exit.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = parse_args(argv)
     _ensure_std_streams()
     log_path = configure_desktop_logging()
     logger.info("Starting %s desktop launcher", APP_NAME)
 
-    mutex = acquire_single_instance()
-    if mutex is None:
-        logger.info("DOWNLY is already running; opening the existing instance")
-        open_existing_instance()
-        return 0
+    # DOWNLY_NO_BROWSER is the legacy automation flag; it now means
+    # "do not open any UI" (the native window replaced the browser).
+    no_window = args.no_window or args.self_test or _env_flag("DOWNLY_NO_BROWSER")
+
+    mutex = None
+    if not args.self_test:
+        mutex = acquire_single_instance()
+        if mutex is None:
+            logger.info("DOWNLY is already running; opening the existing instance")
+            open_existing_instance()
+            return 0
 
     try:
         bin_dir = prepare_runtime_environment()
@@ -383,27 +552,38 @@ def main() -> int:
 
         write_runtime_file(port, url)
         logger.info("DOWNLY ready at %s", url)
+        tray = None
         try:
-            if not _env_flag("DOWNLY_NO_BROWSER"):
-                webbrowser.open(url)
-
-            if _env_flag("DOWNLY_NO_TRAY"):
-                logger.info("Tray disabled (DOWNLY_NO_TRAY); waiting for the server to exit")
+            if args.self_test:
+                logger.info("Self-test passed: %s answered", url)
+                print(f"DOWNLY self-test OK ({url})")
+            elif no_window:
+                logger.info("Window disabled; waiting for the server to exit")
                 while thread.is_alive():
                     thread.join(timeout=0.5)
             else:
-                try:
-                    run_tray(
-                        url,
-                        log_path,
-                        settings.downloads_directory,
-                        downloads_resolver=lambda: downloads_directory(settings),
-                    )
-                except Exception:
-                    logger.exception("System tray unavailable; using fallback dialog")
-                    run_without_tray(url)
+                app_window = AppWindow()
+                if not _env_flag("DOWNLY_NO_TRAY"):
+                    try:
+                        tray = start_tray(
+                            url,
+                            log_path,
+                            app_window,
+                            settings.downloads_directory,
+                            downloads_resolver=lambda: downloads_directory(settings),
+                        )
+                    except Exception:
+                        logger.exception("System tray unavailable; continuing without it")
+                if not run_app_window(url, app_window):
+                    logger.warning("Falling back to the system browser")
+                    run_without_window(url)
         finally:
             logger.info("Shutting down DOWNLY")
+            if tray is not None:
+                try:
+                    tray.stop()
+                except Exception:
+                    pass
             server.should_exit = True
             thread.join(timeout=20)
             remove_runtime_file()
