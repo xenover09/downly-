@@ -35,6 +35,7 @@ from starlette.staticfiles import StaticFiles
 from app.core.config import Settings
 from app.main import create_app
 from app.services.desktop_library import downloads_directory
+from app.version import APP_VERSION
 
 APP_NAME = "DOWNLY"
 HOST = "127.0.0.1"
@@ -208,6 +209,24 @@ def open_existing_instance(timeout: float = 12.0) -> None:
         if url.startswith(f"http://{HOST}:"):
             break
         time.sleep(0.25)
+    running_version = ""
+    try:
+        running_version = str(json.loads(runtime_file().read_text(encoding="utf-8")).get("version") or "")
+    except (OSError, ValueError, TypeError):
+        running_version = ""
+    if running_version and running_version != APP_VERSION:
+        # An older DOWNLY is still running (e.g. in the tray) after an
+        # upgrade: opening it would silently keep using the old version.
+        logger.warning("Running instance is v%s, this launcher is v%s", running_version, APP_VERSION)
+        show_message(
+            APP_NAME,
+            f"An older DOWNLY (v{running_version}) is still running, so the new "
+            f"version (v{APP_VERSION}) cannot start yet.\n\n"
+            "Right-click the DOWNLY tray icon, choose Quit DOWNLY, then start "
+            "DOWNLY again.",
+            error=True,
+        )
+        return
     if url.startswith(f"http://{HOST}:"):
         # Show the already-running instance in a native app window, not the
         # system browser. Closing this window does not stop the server,
@@ -321,6 +340,7 @@ def write_runtime_file(port: int, url: str) -> None:
         "port": port,
         "url": url,
         "started_at": int(time.time()),
+        "version": APP_VERSION,
     }
     target = runtime_file()
     temp = target.with_name(target.name + ".tmp")
@@ -573,6 +593,50 @@ def run_without_window(url: str) -> None:
     )
 
 
+def run_self_test_checks(settings: Settings, dist_dir: Path, log_path: Path) -> list[str]:
+    """Packaged-build diagnostics: version, ffmpeg, node, frontend, log.
+
+    Returns a list of problems (empty = healthy). In a frozen build a
+    missing ffmpeg/node is a hard failure: downloads would silently lose
+    merging, validation and the YouTube solver.
+    """
+    import subprocess
+
+    from app.services.ytdlp_engine import resolve_ffmpeg_path, resolve_node_path
+
+    problems: list[str] = []
+    frozen = bool(getattr(sys, "frozen", False))
+    ffmpeg = resolve_ffmpeg_path(settings)
+    node = resolve_node_path()
+    print(f"DOWNLY v{APP_VERSION} self-test (frozen={frozen})")
+    print(f"  log file : {log_path}")
+    print(f"  frontend : {dist_dir} ({'ok' if (dist_dir / 'index.html').is_file() else 'MISSING'})")
+    if not (dist_dir / "index.html").is_file():
+        problems.append("frontend dist missing")
+    for label, path, args in (("ffmpeg", ffmpeg, ["-version"]), ("node", node, ["--version"])):
+        if not path:
+            print(f"  {label:<9}: NOT FOUND")
+            if frozen:
+                problems.append(f"{label} not found in packaged app")
+            continue
+        try:
+            kwargs: dict[str, Any] = {"capture_output": True, "text": True, "timeout": 30,
+                                      "stdin": subprocess.DEVNULL}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            result = subprocess.run([path, *args], **kwargs)
+            first = ((result.stdout or result.stderr or "").strip().splitlines() or [""])[0]
+            print(f"  {label:<9}: {path} -> {first[:80]}")
+            if result.returncode != 0:
+                problems.append(f"{label} exited {result.returncode}")
+        except Exception as exc:
+            print(f"  {label:<9}: {path} -> FAILED {exc}")
+            problems.append(f"{label} could not run: {exc}")
+    logger.info("Self-test: version=%s ffmpeg=%s node=%s problems=%s",
+                APP_VERSION, ffmpeg, node, problems)
+    return problems
+
+
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="DOWNLY", description="DOWNLY desktop application")
     parser.add_argument(
@@ -592,7 +656,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     _ensure_std_streams()
     log_path = configure_desktop_logging()
-    logger.info("Starting %s desktop launcher", APP_NAME)
+    logger.info("Starting %s v%s desktop launcher (frozen=%s)", APP_NAME, APP_VERSION, bool(getattr(sys, "frozen", False)))
 
     # DOWNLY_NO_BROWSER is the legacy automation flag; it now means
     # "do not open any UI" (the native window replaced the browser).
@@ -612,6 +676,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         port = pick_free_port()
         url = f"http://{HOST}:{port}"
         settings = build_desktop_settings(port, bin_dir)
+        from app.services.ytdlp_engine import resolve_ffmpeg_path, resolve_node_path
+
+        logger.info("ffmpeg=%s node=%s bin_dir=%s",
+                    resolve_ffmpeg_path(settings), resolve_node_path(), bin_dir)
         app = create_desktop_app(settings, dist_dir)
 
         server, thread = start_server(app, port)
@@ -631,6 +699,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         tray = None
         try:
             if args.self_test:
+                problems = run_self_test_checks(settings, dist_dir, log_path)
+                if problems:
+                    logger.error("Self-test FAILED: %s", problems)
+                    print(f"DOWNLY self-test FAILED: {'; '.join(problems)}")
+                    server.should_exit = True
+                    thread.join(timeout=10)
+                    remove_runtime_file()
+                    return 1
                 logger.info("Self-test passed: %s answered", url)
                 print(f"DOWNLY self-test OK ({url})")
             elif no_window:
