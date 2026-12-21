@@ -35,3 +35,75 @@ def test_desktop_allows_large_downloads() -> None:
 
     settings = build_desktop_settings(8000, Path("/nonexistent"))
     assert settings.max_download_size_mb >= 2048
+
+
+# --- Validation gate: a file VLC cannot open must never be delivered ---
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+FFMPEG = shutil.which("ffmpeg")
+needs_ffmpeg = pytest.mark.skipif(not FFMPEG, reason="ffmpeg not available")
+
+
+def _make_media(path: Path, video_codec: str, audio_codec: str) -> Path:
+    subprocess.run(
+        [
+            FFMPEG, "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=10",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-c:v", video_codec, "-c:a", audio_codec, "-shortest", str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+@needs_ffmpeg
+def test_validate_h264_mp4_gets_faststart(tmp_path: Path) -> None:
+    source = _make_media(tmp_path / "media.mp4", "libx264", "aac")
+    result = ytdlp_engine._validate_and_finalize(FFMPEG, source, "mp4")
+    assert result.suffix == ".mp4"
+    data = result.read_bytes()
+    # moov atom must come before mdat (faststart) for reliable playback.
+    assert data.index(b"moov") < data.index(b"mdat")
+    probe = ytdlp_engine._probe_media(FFMPEG, result)
+    assert probe["video"] == "h264" and probe["audio"] == "aac"
+    assert probe["duration"] and probe["duration"] > 0
+
+
+@needs_ffmpeg
+def test_validate_vp9_opus_mp4_remuxed_to_mkv(tmp_path: Path) -> None:
+    source = _make_media(tmp_path / "media.mp4", "libvpx-vp9", "libopus")
+    result = ytdlp_engine._validate_and_finalize(FFMPEG, source, "mp4")
+    assert result.suffix == ".mkv"
+    assert result.is_file() and result.stat().st_size > 0
+    assert not source.exists()
+
+
+@needs_ffmpeg
+def test_validate_corrupt_file_rejected(tmp_path: Path) -> None:
+    broken = tmp_path / "media.mp4"
+    broken.write_bytes(b"this is not a video file at all" * 100)
+    with pytest.raises(ytdlp_engine._InvalidMediaError):
+        ytdlp_engine._validate_and_finalize(FFMPEG, broken, "mp4")
+
+
+@needs_ffmpeg
+def test_validate_truncated_mp4_rejected(tmp_path: Path) -> None:
+    source = _make_media(tmp_path / "media.mp4", "libx264", "aac")
+    data = source.read_bytes()
+    source.write_bytes(data[: len(data) // 3])  # header ok, body cut off
+    with pytest.raises(ytdlp_engine._InvalidMediaError):
+        ytdlp_engine._validate_and_finalize(FFMPEG, source, "mp4")
+
+
+def test_validate_without_ffmpeg_rejects_non_mp4(tmp_path: Path) -> None:
+    broken = tmp_path / "media.mp4"
+    broken.write_bytes(b"<html>error page</html>" * 50)
+    with pytest.raises(ytdlp_engine._InvalidMediaError):
+        ytdlp_engine._validate_and_finalize(None, broken, "mp4")

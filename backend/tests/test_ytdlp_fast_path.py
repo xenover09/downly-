@@ -239,7 +239,7 @@ def test_cached_info_failure_falls_back_to_fresh_extraction(monkeypatch) -> None
         def download(self, urls):
             calls["downloaded"] += 1
             output = Path(self.options["outtmpl"].replace("%(ext)s", "mp4"))
-            output.write_bytes(b"fresh-video-bytes")
+            output.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"fresh-video-bytes")
 
     monkeypatch.setattr(ytdlp_engine, "_youtube_dl_class", lambda: FakeYoutubeDL)
     monkeypatch.setattr(ytdlp_engine, "_get_cached_info", lambda cache_id: cached)
@@ -257,7 +257,7 @@ def test_cached_info_failure_falls_back_to_fresh_extraction(monkeypatch) -> None
     file_path, filename, mime = ytdlp_engine._perform_download(payload, settings)
     try:
         assert calls == {"processed": 1, "downloaded": 1}
-        assert Path(file_path).read_bytes() == b"fresh-video-bytes"
+        assert Path(file_path).read_bytes().endswith(b"fresh-video-bytes")
         assert filename == "Cached_Video.mp4"
         assert mime == "video/mp4"
     finally:

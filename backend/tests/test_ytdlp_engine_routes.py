@@ -80,6 +80,8 @@ def test_engine_inspect_offers_public_image_download(monkeypatch) -> None:
 
 
 def test_download_engine_uses_signed_format_selector(monkeypatch) -> None:
+    # Fake download bytes are not a real MP4; validation is covered separately.
+    monkeypatch.setattr(ytdlp_engine, "_validate_and_finalize", lambda ffmpeg, path, ext: path)
     from pathlib import Path
     import tempfile
     import time

@@ -166,7 +166,7 @@ def test_download_without_ffmpeg_rewrites_merge_selector_to_single_file(monkeypa
         def download(self, urls):
             captured["format"] = self.options["format"]
             output = Path(self.options["outtmpl"].replace("%(ext)s", "mp4"))
-            output.write_bytes(b"single-file-bytes")
+            output.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"single-file-bytes")
 
     monkeypatch.setattr(ytdlp_engine, "_youtube_dl_class", lambda: FakeYoutubeDL)
     monkeypatch.setattr(ytdlp_engine, "resolve_ffmpeg_path", lambda settings: None)
@@ -183,7 +183,7 @@ def test_download_without_ffmpeg_rewrites_merge_selector_to_single_file(monkeypa
     file_path, filename, mime = ytdlp_engine._perform_download(payload, _make_settings())
     try:
         assert captured["format"] == ytdlp_engine.PROGRESSIVE_BEST_SELECTOR
-        assert Path(file_path).read_bytes() == b"single-file-bytes"
+        assert Path(file_path).read_bytes().endswith(b"single-file-bytes")
         assert filename == "No_FFmpeg_Clip.mp4"
         assert mime == "video/mp4"
     finally:
