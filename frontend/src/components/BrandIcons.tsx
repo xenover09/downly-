@@ -9,7 +9,7 @@ export const DownlyLogo: React.FC<{ className?: string }> = ({ className = "h-7 
     draggable={false}
     width={512}
     height={512}
-    className={`${className} shrink-0 rounded-xl object-cover shadow-[0_0_18px_rgba(34,211,238,0.28)] ring-1 ring-white/15`}
+    className={`${className} shrink-0 rounded-[22%] object-cover shadow-[0_0_18px_rgba(34,211,238,0.28)] ring-1 ring-white/15`}
   />
 );
 
