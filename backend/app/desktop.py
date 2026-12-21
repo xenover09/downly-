@@ -65,6 +65,58 @@ def runtime_file() -> Path:
     return data_dir() / "runtime.json"
 
 
+# WebView2 GPU compositing paints a pure-black window on some
+# drivers/machines even though JS runs (heartbeat arrives, nothing
+# paints). Force software rendering. pywebview 6.2.1 edgechromium.py:82
+# hardcodes props.AdditionalBrowserArguments='--disable-features=
+# ElasticOverscroll' and offers no settings hook for extra args, so the
+# supported route is the WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS env var,
+# which Microsoft documents as replacing the corresponding environment
+# parameter (ignored only for elevated processes).
+SOFTWARE_RENDER_ARGS = (
+    "--disable-gpu --disable-gpu-compositing "
+    "--use-angle=swiftshader --disable-features=UseSkiaRenderer"
+)
+
+
+def build_browser_args(existing: str) -> str:
+    """Merge software-rendering flags into existing browser arguments."""
+    args = existing.split()
+    for flag in SOFTWARE_RENDER_ARGS.split():
+        key = flag.split("=")[0]
+        if not any(a.split("=")[0] == key for a in args):
+            args.append(flag)
+    return " ".join(args)
+
+
+def paint_marker_path() -> Path:
+    return data_dir() / "paint_pending.json"
+
+
+def check_and_set_paint_marker() -> bool:
+    """Return True if a previous launch never confirmed painting.
+
+    Sets the marker for this launch; it is cleared only after the app
+    heartbeat plus a requestAnimationFrame paint heartbeat arrive.
+    A stale marker means last time the window stayed black, so this
+    launch should offer the browser instead of repeating the failure.
+    """
+    path = paint_marker_path()
+    stale = path.exists()
+    try:
+        path.write_text(json.dumps({"started": time.time()}), encoding="utf-8")
+    except OSError:
+        logger.warning("Could not write paint marker", exc_info=True)
+    return stale
+
+
+def clear_paint_marker() -> None:
+    try:
+        paint_marker_path().unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not clear paint marker", exc_info=True)
+
+
 def icon_path() -> Optional[Path]:
     candidate = bundle_root() / "downly.ico"
     return candidate if candidate.is_file() else None
@@ -498,6 +550,7 @@ class WindowApi:
         # "WebView2 painted and ran JS" apart from a black window.
         self.splash_ready = threading.Event()
         self.app_ready = threading.Event()
+        self.paint_ready = threading.Event()
         self._created_at = time.monotonic()
 
     def window_mode(self) -> str:
@@ -510,6 +563,8 @@ class WindowApi:
                     source, time.monotonic() - self._created_at)
         if source == "splash":
             self.splash_ready.set()
+        elif source == "paint":
+            self.paint_ready.set()
         else:
             self.app_ready.set()
 
@@ -670,13 +725,27 @@ def run_app_window(
         logger.exception("pywebview is unavailable")
         return False
 
-    # WebView2 GPU compositing paints a pure-black window on some
-    # drivers/machines; software rendering is plenty for this UI.
-    existing_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
-    if "--disable-gpu" not in existing_args:
-        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-            existing_args + " --disable-gpu"
-        ).strip()
+    # Previous launch never confirmed painting (black window): do not
+    # repeat it silently. Offer the browser up front.
+    stale_marker = check_and_set_paint_marker()
+    logger.info("Paint marker stale=%s", stale_marker)
+    if stale_marker:
+        wants_browser = ask_yes_no(
+            APP_NAME,
+            "Downly's app window did not display properly last time "
+            "(black window).\n\n"
+            "Click Yes to open Downly in your web browser instead "
+            "(recommended).\n"
+            "Click No to try the app window again.",
+        )
+        if wants_browser:
+            clear_paint_marker()
+            return False
+
+    browser_args = build_browser_args(
+        os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", ""))
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = browser_args
+    logger.info("WebView2 browser arguments: %s", browser_args)
 
     # Known writable WebView2 user-data folder (pywebview's private-mode
     # default is an uncreated temp path that can collide with leftovers).
@@ -768,6 +837,19 @@ def run_app_window(
             """
             for attempt in range(2):
                 if window_api.app_ready.wait(timeout=10 if attempt == 0 else 20):
+                    # JS runs; require a paint (rAF) heartbeat too, then
+                    # keep the marker a few seconds before clearing it.
+                    if window_api.paint_ready.wait(timeout=5):
+                        time.sleep(3)
+                        clear_paint_marker()
+                        logger.info("Paint confirmed; marker cleared")
+                        return
+                    logger.error("App heartbeat without paint heartbeat")
+                    # fall through to the dialog below
+                else:
+                    pass
+                if window_api.app_ready.is_set() and window_api.paint_ready.is_set():
+                    clear_paint_marker()
                     return
                 logger.error(
                     "UI heartbeat timeout attempt=%d splash=%s app=%s elapsed=%.1fs",
@@ -783,7 +865,7 @@ def run_app_window(
                     "Click No to keep waiting in the app window."
                     + (f"\n\nLog file:\n{log_path}" if log_path else ""),
                 )
-                if wants_browser and not window_api.app_ready.is_set():
+                if wants_browser and not window_api.paint_ready.is_set():
                     fallback["requested"] = True
                     try:
                         window.destroy()
