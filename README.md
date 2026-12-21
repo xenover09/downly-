@@ -8,7 +8,7 @@
 
 ---
 
-## ✨ Features
+##  Features
 
 - **Five platforms in one app** — YouTube, Instagram, Pinterest, Facebook, and TikTok.
 - **Preview before you download** — see the title, creator, thumbnail, and available formats.
@@ -18,7 +18,7 @@
 - **Light & dark mode** — a clean look that fits your style.
 - **Private by design** — no account, no ads, no tracking, and no saved link history.
 
-## 📥 Download
+##  Download
 
 1. Go to the [Releases](https://github.com/xenover09/downly-/releases/latest) page.
 2. Download **`DOWNLY-windows-x64.zip`**.
@@ -29,13 +29,13 @@
 >
 > DOWNLY is not code-signed yet, so Windows SmartScreen may show a warning on first launch. Click **More info → Run anyway** to continue.
 
-## 🚀 How to Use
+##  How to Use
 
 1. Copy the link of a public video, reel, pin, or post.
 2. Paste the link into DOWNLY and click **Get Media**.
 3. Choose a format and download — your file is saved straight to your PC.
 
-## 🌐 Supported Platforms
+##  Supported Platforms
 
 | Platform | What you can download |
 | --- | --- |
@@ -47,7 +47,7 @@
 
 > **Note:** DOWNLY only works with publicly available content. Private, login-required, age-restricted, or DRM-protected media is not supported. Available formats depend on what each platform publicly provides.
 
-## 🛠️ Build from Source
+##  Build from Source
 
 ### Requirements
 
@@ -87,13 +87,13 @@ npm run dev
 
 Open `http://localhost:5173` in your browser.
 
-## 🧰 Tech Stack
+##  Tech Stack
 
 - **Frontend:** React, TypeScript, Tailwind CSS, Vite
 - **Backend:** Python, FastAPI, yt-dlp, FFmpeg
 - **Desktop:** PyInstaller
 
-## ⚖️ Disclaimer
+##  Disclaimer
 
 DOWNLY is meant for downloading publicly available content for personal use. Please respect copyright laws and the terms of service of each platform. DOWNLY does not host, store, or bypass access to any media.
 
