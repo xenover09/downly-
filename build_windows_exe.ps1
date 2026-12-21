@@ -1,0 +1,209 @@
+<#
+.SYNOPSIS
+    Builds the DOWNLY Windows desktop executable (DOWNLY.exe).
+
+.DESCRIPTION
+    Produces a self-contained Windows application containing:
+      - the FastAPI backend (PyInstaller-frozen Python runtime)
+      - the production React frontend
+      - FFmpeg + FFprobe (for merging streams / MP3 conversion)
+      - Node.js (for yt-dlp YouTube JS challenge solving)
+
+    Output: release\DOWNLY\DOWNLY.exe (one-directory build, recommended)
+            release\DOWNLY-windows-x64.zip
+
+.PARAMETER SkipFrontend
+    Reuse an existing frontend\dist build.
+
+.PARAMETER SkipTests
+    Skip the backend and frontend test suites before packaging.
+
+.PARAMETER OneFile
+    Build a single-file DOWNLY.exe. Slower to start because it extracts its
+    payload on every launch; the one-directory build is recommended.
+
+.PARAMETER NoZip
+    Do not create the release zip archive.
+#>
+[CmdletBinding()]
+param(
+    [switch]$SkipFrontend,
+    [switch]$SkipTests,
+    [switch]$OneFile,
+    [switch]$NoZip
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $Root
+
+$Backend = Join-Path $Root "backend"
+$Frontend = Join-Path $Root "frontend"
+$VendorBin = Join-Path $Root "vendor\bin"
+$VendorIcon = Join-Path $Root "vendor\downly.ico"
+$VenvDir = Join-Path $Backend ".venv"
+$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
+$VenvPyInstaller = Join-Path $VenvDir "Scripts\pyinstaller.exe"
+$ReleaseDir = Join-Path $Root "release"
+
+function Write-Step([string]$Message) {
+    Write-Host ""
+    Write-Host "==> $Message" -ForegroundColor Cyan
+}
+
+function Invoke-Checked([scriptblock]$Command, [string]$ErrorMessage) {
+    & $Command
+    if ($LASTEXITCODE -ne 0) { throw $ErrorMessage }
+}
+
+# ------------------------------------------------------------------ toolchain
+if (-not (Test-Path $VenvPython)) {
+    Write-Step "Creating backend virtual environment (Python 3.12)"
+    py -3.12 -m venv $VenvDir
+    if ($LASTEXITCODE -ne 0) { throw "Could not create the Python 3.12 virtual environment. Install Python 3.12 first." }
+}
+
+Write-Step "Ensuring Python dependencies"
+Invoke-Checked { & $VenvPython -m pip install --disable-pip-version-check --quiet -r (Join-Path $Backend "requirements.txt") } "Backend requirements install failed."
+Invoke-Checked { & $VenvPython -m pip install --disable-pip-version-check --quiet -r (Join-Path $Backend "requirements-desktop.txt") } "Desktop build requirements install failed."
+
+$npmCommand = Get-Command npm.cmd -ErrorAction SilentlyContinue
+if (-not $npmCommand) { $npmCommand = Get-Command npm -ErrorAction SilentlyContinue }
+if (-not $npmCommand) { throw "npm was not found. Install Node.js 20+ to build the frontend." }
+
+# -------------------------------------------------------------------- frontend
+if (-not $SkipFrontend) {
+    Write-Step "Building production frontend"
+    Push-Location $Frontend
+    try {
+        if (-not (Test-Path (Join-Path $Frontend "node_modules"))) {
+            Invoke-Checked { & $npmCommand.Source ci } "npm ci failed."
+        }
+        Invoke-Checked { & $npmCommand.Source run build } "Frontend production build failed."
+    } finally {
+        Pop-Location
+    }
+}
+if (-not (Test-Path (Join-Path $Frontend "dist\index.html"))) {
+    throw "frontend\dist\index.html is missing. Run the script without -SkipFrontend."
+}
+
+# ---------------------------------------------------------------------- vendor
+New-Item -ItemType Directory -Force -Path $VendorBin | Out-Null
+
+if (-not (Test-Path (Join-Path $VendorBin "ffmpeg.exe")) -or -not (Test-Path (Join-Path $VendorBin "ffprobe.exe"))) {
+    Write-Step "Downloading FFmpeg win64 GPL build (BtbN/FFmpeg-Builds)"
+    $zip = Join-Path $env:TEMP "downly-ffmpeg-win64-gpl.zip"
+    if (-not (Test-Path $zip)) {
+        Invoke-Checked { curl.exe -L --fail --connect-timeout 20 --max-time 1200 --retry 2 --retry-delay 3 -o $zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" } "FFmpeg download failed."
+    }
+    $extract = Join-Path $env:TEMP "downly-ffmpeg-extract"
+    if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
+    Expand-Archive -Path $zip -DestinationPath $extract -Force
+    $ffmpeg = Get-ChildItem $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+    $ffprobe = Get-ChildItem $extract -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+    if (-not $ffmpeg -or -not $ffprobe) { throw "FFmpeg binaries were not found in the downloaded archive." }
+    Copy-Item $ffmpeg.FullName (Join-Path $VendorBin "ffmpeg.exe") -Force
+    Copy-Item $ffprobe.FullName (Join-Path $VendorBin "ffprobe.exe") -Force
+}
+
+if (-not (Test-Path (Join-Path $VendorBin "node.exe"))) {
+    Write-Step "Vendoring Node.js runtime"
+    $nodeCandidates = @()
+    if ($env:DOWNLY_NODE_EXE) { $nodeCandidates += $env:DOWNLY_NODE_EXE }
+    $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($nodeCmd) { $nodeCandidates += $nodeCmd.Source }
+    $nodeCandidates += "C:\Program Files\nodejs\node.exe"
+    $nodeExe = $nodeCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $nodeExe) {
+        throw "Node.js was not found. Install Node.js or set DOWNLY_NODE_EXE to a node.exe path."
+    }
+    Copy-Item $nodeExe (Join-Path $VendorBin "node.exe") -Force
+}
+
+if (-not (Test-Path $VendorIcon)) {
+    Write-Step "Generating application icon"
+    $env:DOWNLY_ICON_OUT = $VendorIcon
+    Push-Location $Root
+    try {
+        Invoke-Checked {
+            & $VenvPython -c "import os; from PIL import Image; img = Image.open('frontend/public/downly-logo.png').convert('RGBA'); img.save(os.environ['DOWNLY_ICON_OUT'], format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+        } "Application icon generation failed."
+    } finally {
+        Pop-Location
+        Remove-Item Env:DOWNLY_ICON_OUT -ErrorAction SilentlyContinue
+    }
+}
+
+# ----------------------------------------------------------------------- tests
+if (-not $SkipTests) {
+    Write-Step "Running backend tests (pytest)"
+    Push-Location $Backend
+    try {
+        Invoke-Checked { & $VenvPython -m pytest -q } "Backend tests failed."
+    } finally {
+        Pop-Location
+    }
+
+    Write-Step "Running frontend tests (vitest)"
+    Push-Location $Frontend
+    try {
+        Invoke-Checked { & $npmCommand.Source test } "Frontend tests failed."
+    } finally {
+        Pop-Location
+    }
+}
+
+# -------------------------------------------------------------------- package
+Write-Step "Packaging DOWNLY.exe with PyInstaller"
+if (Test-Path $ReleaseDir) { Remove-Item -Recurse -Force $ReleaseDir }
+New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
+$buildDir = Join-Path $Root "build\pyinstaller"
+
+if ($OneFile) {
+    $env:DOWNLY_ONEFILE = "1"
+} else {
+    Remove-Item Env:DOWNLY_ONEFILE -ErrorAction SilentlyContinue
+}
+
+Push-Location $Root
+try {
+    Invoke-Checked {
+        & $VenvPyInstaller --noconfirm --clean --distpath $ReleaseDir --workpath $buildDir (Join-Path $Root "packaging\downly.spec")
+    } "PyInstaller packaging failed."
+} finally {
+    Pop-Location
+    Remove-Item Env:DOWNLY_ONEFILE -ErrorAction SilentlyContinue
+}
+
+if ($OneFile) {
+    $exePath = Join-Path $ReleaseDir "DOWNLY.exe"
+    $archiveTarget = "DOWNLY.exe"
+    $archiveSource = $exePath
+} else {
+    $exePath = Join-Path $ReleaseDir "DOWNLY\DOWNLY.exe"
+    $archiveTarget = "DOWNLY"
+    $archiveSource = Join-Path $ReleaseDir "DOWNLY"
+}
+if (-not (Test-Path $exePath)) { throw "Build finished but $exePath was not found." }
+
+# ------------------------------------------------------------------------ zip
+$zipPath = Join-Path $ReleaseDir "DOWNLY-windows-x64.zip"
+if (-not $NoZip) {
+    Write-Step "Creating release archive"
+    $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+    if ($tar) {
+        & $tar.Source -a -c -f $zipPath -C $ReleaseDir $archiveTarget
+    }
+    if (-not (Test-Path $zipPath)) {
+        Compress-Archive -Path $archiveSource -DestinationPath $zipPath -Force
+    }
+}
+
+$sizeMb = [math]::Round(((Get-ChildItem $ReleaseDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+Write-Host ""
+Write-Host "Build complete." -ForegroundColor Green
+Write-Host "  Executable : $exePath"
+if (Test-Path $zipPath) { Write-Host "  Archive    : $zipPath" }
+Write-Host "  Size       : $sizeMb MB"
+Write-Host "Run DOWNLY.exe; the app opens in your browser and lives in the system tray."

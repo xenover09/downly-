@@ -1,0 +1,11 @@
+# Used when Netlify's "Base directory" is set to `frontend` in the dashboard.
+# (The root netlify.toml handles the case where base directory is left empty.)
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

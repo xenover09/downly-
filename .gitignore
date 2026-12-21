@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+backend/.venv/
+backend/venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Builds
+frontend/dist/
+frontend/build/
+*.tsbuildinfo
+build/
+release/
+vendor/bin/
+vendor/downly.ico
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+backend/.env
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+coverage/
+.coverage
+htmlcov/

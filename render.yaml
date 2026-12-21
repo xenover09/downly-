@@ -1,0 +1,33 @@
+# Render Blueprint: deploys the DOWNLY backend (FastAPI + yt-dlp + FFmpeg + Node.js)
+# on Render's FREE compute plan — $0/month, no credit card needed.
+# Render Dashboard -> New -> Blueprint -> connect this GitHub repo -> Apply.
+# Make sure the instance type shows "Free" (0.1 CPU / 512 MB), not "Starter".
+# After it goes live, set VITE_API_BASE_URL on Netlify to the Render service URL
+# (e.g. https://downly-backend.onrender.com) and redeploy the Netlify site.
+#
+# Free plan notes: the service sleeps after ~15 min without traffic (first request
+# wakes it in ~30-60 s), has 512 MB RAM / 0.1 CPU, and 750 free instance-hours/month.
+# Settings below are tuned for that small box (one download at a time, 100 MB cap).
+
+services:
+  - type: web
+    name: downly-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    region: singapore
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DOWNLY_SIGNING_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://videodownly.netlify.app
+      - key: MAX_CONCURRENT_DOWNLOADS
+        value: "1"
+      - key: MAX_DOWNLOAD_SIZE_MB
+        value: "100"
+      - key: INFO_CACHE_TTL_SECONDS
+        value: "300"

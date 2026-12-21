@@ -1,0 +1,1 @@
+"""YouTube authorized metadata service."""

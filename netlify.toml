@@ -1,0 +1,15 @@
+# Netlify deployment config for the DOWNLY frontend.
+# The backend (FastAPI + FFmpeg + yt-dlp) cannot run on Netlify's static hosting;
+# deploy it separately (Render / Railway / Fly.io / VPS) and set VITE_API_BASE_URL
+# in Netlify's Site configuration -> Environment variables, then redeploy.
+
+[build]
+  base = "frontend"
+  command = "npm run build"
+  publish = "dist"
+
+# SPA fallback so React Router routes work on refresh and direct links.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
