@@ -390,6 +390,71 @@ class AppWindow:
                 pass
 
 
+class WindowApi:
+    """JS API exposed to the frontend as ``window.pywebview.api``.
+
+    The window is frameless (no native title bar), so the app header renders
+    its own minimize / maximize-restore / close buttons and calls these.
+    Only public methods are exposed to JavaScript; the window handle itself
+    is kept in a private attribute so pywebview never tries to serialize it.
+    """
+
+    def __init__(self) -> None:
+        self._window: Any = None
+        self._maximized = False
+        self._lock = threading.Lock()
+
+    def _attach(self, window: Any) -> None:
+        with self._lock:
+            self._window = window
+        # Keep the maximized flag in sync when the user maximizes/restores
+        # through the OS (e.g. Win+Up, drag to top edge, double-click).
+        events = getattr(window, "events", None)
+        if events is not None:
+            try:
+                events.maximized += lambda: self._set_maximized(True)
+                events.restored += lambda: self._set_maximized(False)
+            except Exception:
+                logger.debug("Window maximize events unavailable", exc_info=True)
+
+    def _set_maximized(self, value: bool) -> None:
+        with self._lock:
+            self._maximized = value
+
+    def _get_window(self) -> Any:
+        with self._lock:
+            return self._window
+
+    def minimize(self) -> None:
+        window = self._get_window()
+        if window is not None:
+            window.minimize()
+
+    def toggle_maximize(self) -> bool:
+        """Maximize or restore the window; returns the new maximized state."""
+        window = self._get_window()
+        if window is None:
+            return False
+        with self._lock:
+            maximized = self._maximized
+        if maximized:
+            window.restore()
+            self._set_maximized(False)
+            return False
+        window.maximize()
+        self._set_maximized(True)
+        return True
+
+    def is_maximized(self) -> bool:
+        with self._lock:
+            return self._maximized
+
+    def close(self) -> None:
+        window = self._get_window()
+        if window is not None:
+            window.destroy()
+
+
 def run_app_window(url: str, app_window: Optional[AppWindow] = None) -> bool:
     """Open DOWNLY in a native app window. Blocks until the window closes.
 
@@ -419,6 +484,7 @@ def run_app_window(url: str, app_window: Optional[AppWindow] = None) -> bool:
         return False
 
     try:
+        window_api = WindowApi()
         window = webview.create_window(
             APP_NAME,
             url,
@@ -427,7 +493,14 @@ def run_app_window(url: str, app_window: Optional[AppWindow] = None) -> bool:
             min_size=(960, 640),
             background_color="#0B0D12",
             text_select=True,
+            # No native title bar: the app header is the title bar. It carries
+            # the pywebview-drag-region class for dragging and renders its own
+            # minimize / maximize / close buttons via window.pywebview.api.
+            frameless=True,
+            easy_drag=False,
+            js_api=window_api,
         )
+        window_api._attach(window)
         if app_window is not None:
             app_window.attach(window)
         icon = icon_path()
