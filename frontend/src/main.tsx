@@ -15,6 +15,12 @@ function notifyDesktopShell(): void {
   ).pywebview?.api;
   try {
     api?.ui_ready?.("app");
+    // Paint heartbeat: double rAF means the compositor produced frames.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        try { api?.ui_ready?.("paint"); } catch { /* ignore */ }
+      }),
+    );
   } catch {
     /* desktop shell only; ignore on web */
   }
