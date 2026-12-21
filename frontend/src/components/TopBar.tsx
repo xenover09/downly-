@@ -1,8 +1,9 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { Link, NavLink } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Info } from "lucide-react";
 import { DownlyLogo } from "./BrandIcons";
+import { WindowControls, useDesktopWindow } from "./WindowControls";
 
 interface TopBarProps {
   title: string;
@@ -26,9 +27,43 @@ const ACTION_PILL_IDLE =
  * DOWNLY pill navbar (Home / Recent Downloads / Supported Platforms), plus a compact
  * About pill on the right. Settings lives in a floating bottom-left button inside
  * the app shell. There is no separate sidebar header.
+ *
+ * In the desktop app the native title bar is removed (frameless window), so this
+ * header doubles as the title bar: it is the pywebview drag region, About shifts
+ * left, and minimize / maximize / close buttons sit at the far right. In a
+ * normal browser none of that appears and the header is unchanged.
  */
-export const TopBar: React.FC<TopBarProps> = ({ title }) => (
-  <header className="relative z-20 flex h-[58px] shrink-0 items-center gap-2 border-b border-downly-border/70 bg-downly-bg/80 px-3 backdrop-blur-xl sm:gap-3 sm:px-4 lg:px-5">
+export const TopBar: React.FC<TopBarProps> = ({ title }) => {
+  const desktopWindow = useDesktopWindow();
+  const headerRef = useRef<HTMLElement>(null);
+
+  // Dragging starts from empty header space only: keep mousedown on links,
+  // buttons and the nav from reaching pywebview's drag-region handler so
+  // they stay clickable.
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header || !desktopWindow.isDesktop) return;
+    const stopDrag = (event: Event) => event.stopPropagation();
+    const interactive = header.querySelectorAll("a, button, nav, input, select, textarea");
+    interactive.forEach((el) => el.addEventListener("mousedown", stopDrag, true));
+    return () =>
+      interactive.forEach((el) => el.removeEventListener("mousedown", stopDrag, true));
+  }, [desktopWindow.isDesktop]);
+
+  const handleDoubleClick = (event: React.MouseEvent) => {
+    if (!desktopWindow.isDesktop) return;
+    if ((event.target as HTMLElement).closest("a, button, nav")) return;
+    desktopWindow.toggleMaximize();
+  };
+
+  return (
+  <header
+    ref={headerRef}
+    onDoubleClick={handleDoubleClick}
+    className={`relative z-20 flex h-[58px] shrink-0 items-center gap-2 border-b border-downly-border/70 bg-downly-bg/80 px-3 backdrop-blur-xl sm:gap-3 sm:px-4 lg:px-5 ${
+      desktopWindow.isDesktop ? "pywebview-drag-region select-none" : ""
+    }`}
+  >
     {/* Brand */}
     <Link
       to="/"
@@ -93,7 +128,8 @@ export const TopBar: React.FC<TopBarProps> = ({ title }) => (
       ))}
     </nav>
 
-    {/* Compact right-side action: About pill (Settings sits bottom-left of the shell) */}
+    {/* Compact right-side action: About pill (Settings sits bottom-left of the shell).
+        In the desktop app About shifts left to make room for the window controls. */}
     <div className="flex shrink-0 items-center gap-1.5">
       <NavLink
         to="/about"
@@ -105,5 +141,9 @@ export const TopBar: React.FC<TopBarProps> = ({ title }) => (
         About
       </NavLink>
     </div>
+
+    {/* Desktop-only minimize / maximize / close (frameless window) */}
+    <WindowControls desktopWindow={desktopWindow} />
   </header>
-);
+  );
+};
