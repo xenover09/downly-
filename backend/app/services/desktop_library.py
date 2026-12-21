@@ -360,17 +360,25 @@ def save_downloaded_file(
         "path": str(destination),
     }
 
+    # Move first, index afterwards: indexing first made the file appear in
+    # Recent Downloads while it was still being copied, and opening it then
+    # gave players an incomplete file they refused to open.
+    shutil.move(str(source), str(destination))
+    try:
+        saved_size = destination.stat().st_size
+    except OSError:
+        saved_size = -1
+    if saved_size != size_bytes:
+        destination.unlink(missing_ok=True)
+        raise DownlyError(
+            "The downloaded file could not be saved completely. Start the download again.",
+            code="library_save_incomplete",
+            status_code=502,
+        )
     with _LOCK:
         entries = _read_index(settings)
         entries.insert(0, entry)
         _write_index(settings, entries)
-        try:
-            shutil.move(str(source), str(destination))
-        except Exception:
-            with _LOCK:
-                current = [item for item in _read_index(settings) if item.get("id") != entry["id"]]
-                _write_index(settings, current)
-            raise
     logger.info("Saved download to library: %s (%s bytes)", destination.name, size_bytes)
     return entry
 

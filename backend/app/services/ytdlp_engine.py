@@ -1077,74 +1077,230 @@ def _platform_from_payload(info_dict: dict[str, Any]) -> Optional[PlatformName]:
     return None
 
 
-def _probe_codecs(ffmpeg_path: Optional[str], file_path: Path) -> tuple[Optional[str], Optional[str]]:
-    """Return (video_codec, audio_codec) parsed from `ffmpeg -i` (ffprobe is not bundled)."""
-    if not ffmpeg_path:
-        return None, None
+class _InvalidMediaError(DownlyError):
+    """The downloaded file failed validation (corrupt or player-incompatible).
+
+    Raised instead of delivering a file VLC cannot open; the caller retries
+    once with a single-file progressive format before surfacing an error.
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(
+            "The downloaded file was corrupt or incompatible with media players.",
+            code="invalid_media_file",
+            status_code=502,
+            detail=detail,
+        )
+
+
+def _run_ffmpeg(ffmpeg_path: str, args: list[str], timeout: int = 600):
+    """Run FFmpeg safely from the windowed packaged app.
+
+    stdin must be DEVNULL and no console window may be created: inheriting
+    the invalid stdin handle of a --windowed PyInstaller process makes
+    subprocess calls fail on Windows, which previously let the codec probe
+    silently fail and a broken .mp4 pass through untouched.
+    """
     import subprocess
 
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "stdin": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run([ffmpeg_path, *args], **kwargs)
+
+
+def _probe_media(ffmpeg_path: Optional[str], file_path: Path) -> dict[str, Any]:
+    """Probe codecs + duration via `ffmpeg -i` (ffprobe is not bundled).
+
+    Returns {"video": codec|None, "audio": codec|None, "duration": float|None,
+    "ok": bool}. ``ok`` is False only when FFmpeg itself could not run/parse.
+    """
+    probe: dict[str, Any] = {"video": None, "audio": None, "duration": None, "ok": False}
+    if not ffmpeg_path:
+        return probe
     try:
-        result = subprocess.run(
-            [ffmpeg_path, "-hide_banner", "-i", str(file_path)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except Exception:
-        return None, None
+        result = _run_ffmpeg(ffmpeg_path, ["-hide_banner", "-i", str(file_path)], timeout=60)
+    except Exception as exc:
+        logger.warning("FFmpeg probe could not run for %s: %s", file_path.name, exc)
+        return probe
     output = (result.stderr or "") + (result.stdout or "")
     video = re.search(r"Stream #\d+:\d+.*?: Video: (\w+)", output)
     audio = re.search(r"Stream #\d+:\d+.*?: Audio: (\w+)", output)
-    return (video.group(1).lower() if video else None, audio.group(1).lower() if audio else None)
+    duration = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", output)
+    probe["video"] = video.group(1).lower() if video else None
+    probe["audio"] = audio.group(1).lower() if audio else None
+    if duration:
+        probe["duration"] = (
+            int(duration.group(1)) * 3600 + int(duration.group(2)) * 60 + float(duration.group(3))
+        )
+    probe["ok"] = bool(video or audio)
+    if not probe["ok"]:
+        logger.warning(
+            "FFmpeg probe found no media streams in %s: %s",
+            file_path.name,
+            _sanitize_error_message(output[-300:]),
+        )
+    return probe
+
+
+def _probe_codecs(ffmpeg_path: Optional[str], file_path: Path) -> tuple[Optional[str], Optional[str]]:
+    probe = _probe_media(ffmpeg_path, file_path)
+    return probe["video"], probe["audio"]
+
+
+def _decode_check(ffmpeg_path: str, file_path: Path, seconds: int = 5) -> bool:
+    """Decode the first seconds; catches truncated/corrupt files whose header
+    still parses but which players refuse to open."""
+    try:
+        result = _run_ffmpeg(
+            ffmpeg_path,
+            ["-v", "error", "-i", str(file_path), "-t", str(seconds), "-f", "null", "-"],
+            timeout=180,
+        )
+    except Exception as exc:
+        logger.warning("FFmpeg decode check could not run for %s: %s", file_path.name, exc)
+        return False
+    if result.returncode != 0 or (result.stderr or "").strip():
+        logger.warning(
+            "Decode check failed for %s: %s",
+            file_path.name,
+            _sanitize_error_message((result.stderr or "")[-300:]),
+        )
+        return False
+    return True
+
+
+def _remux(ffmpeg_path: str, source: Path, destination: Path, extra: list[str]) -> bool:
+    try:
+        result = _run_ffmpeg(
+            ffmpeg_path,
+            ["-y", "-v", "error", "-i", str(source), "-c", "copy", *extra, str(destination)],
+            timeout=1800,
+        )
+    except Exception as exc:
+        logger.warning("FFmpeg remux %s -> %s failed to run: %s", source.name, destination.name, exc)
+        return False
+    if result.returncode != 0:
+        logger.warning(
+            "FFmpeg remux %s -> %s failed: %s",
+            source.name,
+            destination.name,
+            _sanitize_error_message((result.stderr or "")[-300:]),
+        )
+        return False
+    return destination.is_file() and destination.stat().st_size > 0
+
+
+def _validate_and_finalize(ffmpeg_path: Optional[str], file_path: Path, ext: str) -> Path:
+    """Validate the downloaded file before it is delivered to the user.
+
+    A file that VLC cannot open must never be reported as a successful
+    download. MP4 outputs are probed, decode-checked, and remuxed with
+    faststart (moov atom first); non-MP4 codecs inside an .mp4 (VP9/AV1/
+    Opus) are remuxed losslessly to an honest .mkv. Anything that fails
+    validation raises _InvalidMediaError so the caller can retry with a
+    safer format instead of shipping a broken file.
+    """
+    if not file_path.is_file() or file_path.stat().st_size <= 0:
+        raise _InvalidMediaError("The downloaded file is missing or empty.")
+    if ext in IMAGE_EXTENSIONS:
+        return file_path
+    if ffmpeg_path and not Path(ffmpeg_path).is_file():
+        logger.warning("Configured FFmpeg does not exist: %s", ffmpeg_path)
+        ffmpeg_path = None
+
+    if not ffmpeg_path:
+        # No FFmpeg: the selector already forced a single-file H.264 MP4.
+        # At minimum verify the MP4 signature so a truncated/HTML error page
+        # is never delivered as a video.
+        if ext == "mp4":
+            with file_path.open("rb") as handle:
+                header = handle.read(12)
+            if len(header) < 12 or header[4:8] not in (b"ftyp", b"styp", b"moov", b"mdat", b"free"):
+                raise _InvalidMediaError("The downloaded file is not a valid MP4 file.")
+        logger.warning("FFmpeg unavailable; delivered %s without codec validation.", file_path.name)
+        return file_path
+
+    probe = _probe_media(ffmpeg_path, file_path)
+    logger.info(
+        "Validating %s: video=%s audio=%s duration=%s size=%s",
+        file_path.name,
+        probe["video"],
+        probe["audio"],
+        probe["duration"],
+        file_path.stat().st_size,
+    )
+    if not probe["ok"]:
+        raise _InvalidMediaError("FFmpeg could not read any media streams from the downloaded file.")
+    if probe["duration"] is not None and probe["duration"] <= 0:
+        raise _InvalidMediaError("The downloaded media has zero duration.")
+
+    if ext == "mp3":
+        if probe["audio"] is None:
+            raise _InvalidMediaError("The downloaded MP3 contains no audio stream.")
+        if not _decode_check(ffmpeg_path, file_path):
+            raise _InvalidMediaError("The downloaded MP3 failed the decode check.")
+        return file_path
+
+    # Video download: a video stream is mandatory.
+    if probe["video"] is None:
+        raise _InvalidMediaError("The downloaded file contains no video stream.")
+    if not _decode_check(ffmpeg_path, file_path):
+        raise _InvalidMediaError("The downloaded video failed the decode check (corrupt or truncated).")
+
+    suffix = file_path.suffix.lower()
+    video_ok = probe["video"] in ("h264", "mpeg4")
+    audio_ok = probe["audio"] in (None, "aac", "mp3")
+    if suffix == ".mp4" and not (video_ok and audio_ok):
+        mkv_path = file_path.with_suffix(".mkv")
+        if not _remux(ffmpeg_path, file_path, mkv_path, []):
+            raise _InvalidMediaError(
+                f"Video codec {probe['video']}/{probe['audio']} is not playable in MP4 "
+                "and remuxing to MKV failed."
+            )
+        mkv_probe = _probe_media(ffmpeg_path, mkv_path)
+        if not mkv_probe["ok"] or mkv_probe["video"] is None:
+            raise _InvalidMediaError("The remuxed MKV file failed validation.")
+        logger.info(
+            "Remuxed %s (%s/%s) to MKV for player compatibility.",
+            file_path.name,
+            probe["video"],
+            probe["audio"],
+        )
+        file_path.unlink(missing_ok=True)
+        return mkv_path
+
+    if suffix == ".mp4":
+        # Faststart remux: moves the moov atom to the front (players that
+        # choke on moov-at-end files open it reliably) and proves the whole
+        # container can be rewritten cleanly.
+        faststart_path = file_path.with_name(file_path.stem + ".faststart.mp4")
+        if _remux(ffmpeg_path, file_path, faststart_path, ["-movflags", "+faststart"]):
+            fast_probe = _probe_media(ffmpeg_path, faststart_path)
+            if fast_probe["ok"] and fast_probe["video"] is not None:
+                os.replace(faststart_path, file_path)
+                return file_path
+            faststart_path.unlink(missing_ok=True)
+            raise _InvalidMediaError("The faststart-remuxed MP4 failed validation.")
+        # Probe + decode already passed, so the original is playable; a
+        # failed faststart rewrite alone must not fail the download.
+        logger.warning("Faststart remux failed for %s; delivering validated original.", file_path.name)
+    return file_path
 
 
 def _ensure_playable_container(
     ffmpeg_path: Optional[str], file_path: Path, ext: str
 ) -> Path:
-    """Guarantee the delivered file actually plays in VLC and friends.
-
-    If an .mp4 ended up holding non-MP4 codecs (VP9/AV1 video, Opus audio —
-    possible when a platform offers nothing else), remux losslessly (stream
-    copy, seconds) into an honest .mkv instead of shipping a broken .mp4.
-    Normal H.264+AAC MP4s are returned untouched.
-    """
-    if ext != "mp4" or file_path.suffix.lower() != ".mp4" or not ffmpeg_path:
-        return file_path
-    video_codec, audio_codec = _probe_codecs(ffmpeg_path, file_path)
-    if video_codec is None and audio_codec is None:
-        return file_path  # probe failed; don't touch the file
-    video_ok = video_codec in (None, "h264")
-    audio_ok = audio_codec in (None, "aac", "mp3")
-    if video_ok and audio_ok:
-        return file_path
-    import subprocess
-
-    mkv_path = file_path.with_suffix(".mkv")
-    try:
-        result = subprocess.run(
-            [ffmpeg_path, "-y", "-v", "error", "-i", str(file_path), "-c", "copy", str(mkv_path)],
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-    except Exception:
-        return file_path
-    if result.returncode == 0 and mkv_path.is_file() and mkv_path.stat().st_size > 0:
-        logger.info(
-            "Remuxed %s (%s/%s) to MKV for player compatibility.",
-            file_path.name,
-            video_codec,
-            audio_codec,
-        )
-        try:
-            file_path.unlink()
-        except OSError:
-            pass
-        return mkv_path
-    return file_path
+    """Backward-compatible wrapper around _validate_and_finalize."""
+    return _validate_and_finalize(ffmpeg_path, file_path, ext)
 
 
-def _perform_download(
+def _perform_download_once(
     payload: dict[str, Any],
     settings: Settings,
     *,
@@ -1292,10 +1448,20 @@ def _perform_download(
         if cancel_event is not None and cancel_event.is_set():
             raise DownloadCancelledError()
         suffixes = (f".{ext}",) if ext in IMAGE_EXTENSIONS or ext == "mp3" else (".mp4", ".mkv", ".webm", ".mov", ".m4v")
-        candidates = [p for p in Path(temp_dir).glob("*") if p.is_file() and p.suffix.lower() in suffixes]
+        candidates = [
+            p
+            for p in Path(temp_dir).glob("*")
+            if p.is_file()
+            and p.suffix.lower() in suffixes
+            # Never deliver an unmerged yt-dlp fragment (media.f137.mp4) or a
+            # partial download: those are exactly the files players refuse.
+            and not re.search(r"\.f\d+\.", p.name)
+            and not p.name.endswith(".part")
+        ]
         if not candidates:
             raise MediaUnavailableError("The extractor completed but did not produce a media file.", status_code=502)
-        file_path = max(candidates, key=lambda p: p.stat().st_size)
+        merged = [p for p in candidates if p.stem == "media"]
+        file_path = max(merged or candidates, key=lambda p: p.stat().st_size)
         if file_path.stat().st_size <= 0:
             raise MediaUnavailableError("The downloaded media file is empty.", status_code=502)
         if file_path.stat().st_size > settings.max_download_bytes:
@@ -1323,6 +1489,68 @@ def _perform_download(
         if isinstance(exc, DownloadCancelledError) or "cancelled" in message or "canceled" in message:
             raise DownloadCancelledError() from exc
         raise _map_extractor_exception(exc) from exc
+
+
+def _perform_download(
+    payload: dict[str, Any],
+    settings: Settings,
+    *,
+    progress_callback: Optional[ProgressCallback] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> tuple[str, str, str]:
+    """Download, validate, and if the file is unplayable retry once with a
+    single-file progressive H.264 format instead of delivering a broken file."""
+    try:
+        return _perform_download_once(
+            payload, settings, progress_callback=progress_callback, cancel_event=cancel_event
+        )
+    except _InvalidMediaError as first_error:
+        target, selector, ext = validate_download_payload(payload)
+        if ext != "mp4":
+            raise
+        height_match = _HEIGHT_SELECTOR_RE.match(selector)
+        if selector in (BEST_SELECTOR, LEGACY_BEST_SELECTOR):
+            fallback_selector = PROGRESSIVE_BEST_SELECTOR
+        elif height_match:
+            fallback_selector = _progressive_video_selector(
+                f"height_{height_match.group(1)}", int(height_match.group(1))
+            )
+        else:
+            raise
+        if fallback_selector == selector:
+            raise
+        logger.warning(
+            "Downloaded file failed validation (%s); retrying with progressive format.",
+            first_error.detail,
+        )
+        if progress_callback is not None:
+            try:
+                progress_callback(
+                    {
+                        "stage": "downloading",
+                        "progress": 10,
+                        "status_text": "First file was incompatible; downloading a compatible format…",
+                    }
+                )
+            except Exception:
+                logger.debug("Progress callback raised an error", exc_info=True)
+        retry_payload = dict(payload)
+        retry_payload["selector"] = fallback_selector
+        try:
+            return _perform_download_once(
+                retry_payload, settings, progress_callback=progress_callback, cancel_event=cancel_event
+            )
+        except _InvalidMediaError as second_error:
+            raise DownlyError(
+                "The downloaded video could not be made playable in media players.",
+                code="invalid_media_file",
+                status_code=502,
+                detail=(
+                    "Both the merged and the single-file format failed validation. "
+                    f"First: {first_error.detail} Retry: {second_error.detail} "
+                    "Try a lower quality option."
+                ),
+            ) from second_error
 
 
 def download_with_ytdlp(token: str, settings: Settings) -> tuple[str, str, str]:
