@@ -1,0 +1,90 @@
+name: Build Windows DOWNLY
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version for manual builds (without v prefix)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF -replace "^refs/tags/v", ""
+          } else {
+            $version = "${{ inputs.version }}"
+            if (-not $version) { $version = "1.0.0" }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Building DOWNLY $version"
+
+      - name: Ensure Inno Setup is available
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after install attempt." }
+
+      # The build script: frontend build, backend tests, FFmpeg essentials
+      # download, PyInstaller one-directory build, portable zip, and the
+      # Inno Setup installer (DOWNLY-Setup.exe). Node.js from setup-node is
+      # vendored into the package for yt-dlp's JS challenge solver.
+      - name: Build DOWNLY (installer + portable zip)
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\build_windows_exe.ps1 -Installer -Version "${{ steps.version.outputs.version }}"
+
+      - name: Smoke-test packaged app (self-test, no window)
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath "release\DOWNLY\DOWNLY.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "DOWNLY.exe --self-test failed with exit code $($proc.ExitCode)" }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DOWNLY-windows-x64
+          path: |
+            release/DOWNLY-Setup.exe
+            release/DOWNLY-windows-x64.zip
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/DOWNLY-Setup.exe
+            release/DOWNLY-windows-x64.zip
+          fail_on_unmatched_files: true
+          generate_release_notes: true
