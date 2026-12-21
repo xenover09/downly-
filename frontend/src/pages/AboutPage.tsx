@@ -86,6 +86,9 @@ export const AboutPage: React.FC = () => {
                 </span>
                 About DOWNLY
               </span>
+              <span className="inline-flex items-center rounded-full border border-downly-border bg-downly-bg/60 px-2.5 py-1 text-[10px] font-semibold tracking-[0.08em] text-downly-textSecondary backdrop-blur-sm">
+                Version {import.meta.env.VITE_APP_VERSION || "1.3.0"}
+              </span>
               <h1 className="min-w-0 text-lg font-bold tracking-[-0.025em] text-downly-text sm:text-[22px] sm:leading-tight">
                 Preview &amp; Download Public Media. Your Way.
               </h1>
