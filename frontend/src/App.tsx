@@ -3,6 +3,7 @@ import { BrowserRouter, NavLink, Route, Routes, useLocation } from "react-router
 import { MotionConfig } from "framer-motion";
 import { SlidersHorizontal } from "lucide-react";
 import { ParticleBackground } from "./components/ParticleBackground";
+import { InputContextMenu } from "./components/InputContextMenu";
 import { TopBar } from "./components/TopBar";
 import { useTheme, type ThemeMode } from "./hooks/useTheme";
 import { AboutPage } from "./pages/AboutPage";
@@ -129,6 +130,7 @@ export const AppShell: React.FC = () => {
           shell is lifted above it (relative z-10) and keeps a transparent
           background so the light particle canvas (or dark variant) shows through. */}
       <ParticleBackground />
+      <InputContextMenu />
       <div className="relative z-10 flex h-screen w-screen flex-col overflow-hidden text-downly-text">
         <TopBar title={meta.heading} />
         <div className="relative min-h-0 flex-1 overflow-hidden">
