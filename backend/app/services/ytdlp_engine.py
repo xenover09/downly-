@@ -63,8 +63,15 @@ MIME_BY_EXTENSION = {
 # hundreds of MB, slow to download/merge, and often exceed the max file size limit.
 # Higher resolutions stay available as explicit quality options below.
 LEGACY_BEST_SELECTOR = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo*+bestaudio/best"
+# Prefer H.264 (avc1) video + AAC (mp4a) audio explicitly: an .mp4 extension alone
+# does not guarantee compatible codecs (YouTube serves AV1 inside .mp4, and the
+# generic fallback can merge VP9/Opus into an MP4 container), which is exactly
+# what made some downloads refuse to play in VLC and other players.
 BEST_SELECTOR = (
-    "bestvideo[width<=1920][height<=1920][ext=mp4]+bestaudio[ext=m4a]"
+    "bestvideo[width<=1920][height<=1920][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]"
+    "/bestvideo[width<=1920][height<=1920][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]"
+    "/best[width<=1920][height<=1920][ext=mp4][vcodec^=avc1]"
+    "/bestvideo[width<=1920][height<=1920][ext=mp4]+bestaudio[ext=m4a]"
     "/best[width<=1920][height<=1920][ext=mp4]"
     "/bestvideo[width<=1920][height<=1920]+bestaudio"
     "/best[width<=1920][height<=1920]/best"
@@ -72,16 +79,21 @@ BEST_SELECTOR = (
 AUDIO_SELECTOR = "bestaudio/best"
 # Used when FFmpeg is unavailable: pick a single-file stream so yt-dlp never needs to merge.
 PROGRESSIVE_BEST_SELECTOR = (
-    "best[width<=1920][height<=1920][ext=mp4]/best[width<=1920][height<=1920]/best"
+    "best[width<=1920][height<=1920][ext=mp4][vcodec^=avc1]"
+    "/best[width<=1920][height<=1920][ext=mp4]/best[width<=1920][height<=1920]/best"
 )
 _HEIGHT_SELECTOR_RE = re.compile(
-    r"^bestvideo\[height<=(\d+)\]\[ext=mp4\]\+bestaudio\[ext=m4a\]"
+    r"^bestvideo\[height<=(\d+)\]\[ext=mp4\]\[vcodec\^=avc1\]\+bestaudio\[ext=m4a\]\[acodec\^=mp4a\]"
+    r"/bestvideo\[height<=\1\]\[ext=mp4\]\[vcodec\^=avc1\]\+bestaudio\[ext=m4a\]"
+    r"/best\[height<=\1\]\[ext=mp4\]\[vcodec\^=avc1\]"
+    r"/bestvideo\[height<=\1\]\[ext=mp4\]\+bestaudio\[ext=m4a\]"
     r"/best\[height<=\1\]\[ext=mp4\]"
     r"/bestvideo\[height<=\1\]\+bestaudio"
     r"/best\[height<=\1\]/best$"
 )
 _PROGRESSIVE_HEIGHT_SELECTOR_RE = re.compile(
-    r"^best\[height<=(\d+)\]\[ext=mp4\]/best\[height<=\1\]/best$"
+    r"^best\[height<=(\d+)\]\[ext=mp4\]\[vcodec\^=avc1\]"
+    r"/best\[height<=\1\]\[ext=mp4\]/best\[height<=\1\]/best$"
 )
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -388,26 +400,46 @@ def get_engine_diagnostics(settings: Settings) -> dict[str, Any]:
     }
 
 
+def _ytdlp_cache_dir() -> Optional[str]:
+    """Writable cache dir so yt-dlp does not re-download its JS challenge
+    solver component (and player JS) from GitHub on every single extraction,
+    which made every inspect/download slow and fragile."""
+    try:
+        cache_dir = Path(tempfile.gettempdir()) / "downly-yt-dlp-cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return str(cache_dir)
+    except OSError:
+        return None
+
+
 def _base_options(settings: Settings) -> dict[str, Any]:
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "ignoreerrors": False,
-        "socket_timeout": min(settings.request_timeout_seconds, 25),
-        "retries": 2,
-        "fragment_retries": 2,
-        "cachedir": False,
+        # 12s (the old derived value) was too short for slow connections and
+        # caused spurious timeouts; media CDNs need more headroom.
+        "socket_timeout": 30,
+        # Low retry counts turned brief network hiccups into failed downloads.
+        "retries": 10,
+        "fragment_retries": 10,
         "max_filesize": settings.max_download_bytes,
         "enable_file_urls": False,
         "restrictfilenames": True,
-        "extractor_retries": 1,
+        "extractor_retries": 3,
         "skip_unavailable_fragments": False,
         "noprogress": True,
         "logger": _DebugLogger(),
         "remote_components": {"ejs:github"},
-        "concurrent_fragment_downloads": 4,
+        # Parallel DASH/HLS fragments + 10 MB HTTP chunks: YouTube throttles a
+        # single connection hard, chunked requests keep the pipe full.
+        "concurrent_fragment_downloads": 8,
+        "http_chunk_size": 10485760,
     }
+    cache_dir = _ytdlp_cache_dir()
+    if cache_dir:
+        options["cachedir"] = cache_dir
     js_runtimes = _js_runtimes()
     if js_runtimes:
         options["js_runtimes"] = js_runtimes
@@ -613,7 +645,10 @@ def _format_selector(key: str, height: Optional[int] = None) -> str:
         return AUDIO_SELECTOR
     if key.startswith("height_") and height:
         return (
-            f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]"
+            f"bestvideo[height<={height}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]"
+            f"/bestvideo[height<={height}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]"
+            f"/best[height<={height}][ext=mp4][vcodec^=avc1]"
+            f"/bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]"
             f"/best[height<={height}][ext=mp4]"
             f"/bestvideo[height<={height}]+bestaudio"
             f"/best[height<={height}]/best"
@@ -626,7 +661,10 @@ def _progressive_video_selector(key: str, height: Optional[int] = None) -> str:
     if key == "best":
         return PROGRESSIVE_BEST_SELECTOR
     if key.startswith("height_") and height:
-        return f"best[height<={height}][ext=mp4]/best[height<={height}]/best"
+        return (
+            f"best[height<={height}][ext=mp4][vcodec^=avc1]"
+            f"/best[height<={height}][ext=mp4]/best[height<={height}]/best"
+        )
     raise DownlyError("Unsupported format selection.", code="invalid_format", status_code=400)
 
 
@@ -1039,6 +1077,73 @@ def _platform_from_payload(info_dict: dict[str, Any]) -> Optional[PlatformName]:
     return None
 
 
+def _probe_codecs(ffmpeg_path: Optional[str], file_path: Path) -> tuple[Optional[str], Optional[str]]:
+    """Return (video_codec, audio_codec) parsed from `ffmpeg -i` (ffprobe is not bundled)."""
+    if not ffmpeg_path:
+        return None, None
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            [ffmpeg_path, "-hide_banner", "-i", str(file_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception:
+        return None, None
+    output = (result.stderr or "") + (result.stdout or "")
+    video = re.search(r"Stream #\d+:\d+.*?: Video: (\w+)", output)
+    audio = re.search(r"Stream #\d+:\d+.*?: Audio: (\w+)", output)
+    return (video.group(1).lower() if video else None, audio.group(1).lower() if audio else None)
+
+
+def _ensure_playable_container(
+    ffmpeg_path: Optional[str], file_path: Path, ext: str
+) -> Path:
+    """Guarantee the delivered file actually plays in VLC and friends.
+
+    If an .mp4 ended up holding non-MP4 codecs (VP9/AV1 video, Opus audio —
+    possible when a platform offers nothing else), remux losslessly (stream
+    copy, seconds) into an honest .mkv instead of shipping a broken .mp4.
+    Normal H.264+AAC MP4s are returned untouched.
+    """
+    if ext != "mp4" or file_path.suffix.lower() != ".mp4" or not ffmpeg_path:
+        return file_path
+    video_codec, audio_codec = _probe_codecs(ffmpeg_path, file_path)
+    if video_codec is None and audio_codec is None:
+        return file_path  # probe failed; don't touch the file
+    video_ok = video_codec in (None, "h264")
+    audio_ok = audio_codec in (None, "aac", "mp3")
+    if video_ok and audio_ok:
+        return file_path
+    import subprocess
+
+    mkv_path = file_path.with_suffix(".mkv")
+    try:
+        result = subprocess.run(
+            [ffmpeg_path, "-y", "-v", "error", "-i", str(file_path), "-c", "copy", str(mkv_path)],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+    except Exception:
+        return file_path
+    if result.returncode == 0 and mkv_path.is_file() and mkv_path.stat().st_size > 0:
+        logger.info(
+            "Remuxed %s (%s/%s) to MKV for player compatibility.",
+            file_path.name,
+            video_codec,
+            audio_codec,
+        )
+        try:
+            file_path.unlink()
+        except OSError:
+            pass
+        return mkv_path
+    return file_path
+
+
 def _perform_download(
     payload: dict[str, Any],
     settings: Settings,
@@ -1067,7 +1172,10 @@ def _perform_download(
             height_match = _HEIGHT_SELECTOR_RE.match(selector)
             if height_match:
                 height = height_match.group(1)
-                selector = f"best[height<={height}][ext=mp4]/best[height<={height}]/best"
+                selector = (
+                    f"best[height<={height}][ext=mp4][vcodec^=avc1]"
+                    f"/best[height<={height}][ext=mp4]/best[height<={height}]/best"
+                )
 
     YoutubeDL = _youtube_dl_class()
     temp_dir = tempfile.mkdtemp(prefix="downly_job_")
@@ -1196,6 +1304,7 @@ def _perform_download(
                 code="file_too_large",
                 status_code=413,
             )
+        file_path = _ensure_playable_container(ffmpeg_path, file_path, ext)
         final_name = sanitize_filename(str(payload.get("title") or "downly_media"), file_path.suffix.lstrip("."))
         mime = MIME_BY_EXTENSION.get(file_path.suffix.lower(), "application/octet-stream")
         return str(file_path), final_name, mime
