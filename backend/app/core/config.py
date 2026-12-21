@@ -11,6 +11,8 @@ from typing import List
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.version import APP_VERSION
+
 
 class Settings(BaseSettings):
     """Runtime settings for the DOWNLY backend service."""
@@ -24,7 +26,7 @@ class Settings(BaseSettings):
 
     app_env: str = Field(default="development")
     app_name: str = Field(default="DOWNLY")
-    app_version: str = Field(default="1.0.0")
+    app_version: str = Field(default=APP_VERSION)
     log_level: str = Field(default="INFO")
 
     # Signing secret for short-lived, stateless download authorization tokens.
