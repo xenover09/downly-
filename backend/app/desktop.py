@@ -243,6 +243,9 @@ def build_desktop_settings(port: int, bin_dir: Path) -> Settings:
         # Loopback-only desktop app keeps the local yt-dlp engine available for learning.
         "enable_engine_api": True,
         "desktop_mode": True,
+        # The user's own PC is not a shared server: allow large downloads (2 GB)
+        # instead of the 200 MB public-server cap that made long videos fail.
+        "max_download_size_mb": 2048,
     }
     ffmpeg = bin_dir / "ffmpeg.exe"
     if ffmpeg.is_file():
