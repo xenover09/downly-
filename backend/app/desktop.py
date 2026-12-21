@@ -37,7 +37,7 @@ from app.main import create_app
 from app.services.desktop_library import downloads_directory
 from app.version import APP_VERSION
 
-APP_NAME = "DOWNLY"
+APP_NAME = "Downly"
 HOST = "127.0.0.1"
 MUTEX_NAME = "Local\\DOWNLY.Desktop.SingleInstance"
 ERROR_ALREADY_EXISTS = 183
@@ -150,6 +150,27 @@ def ask_yes_no(title: str, message: str) -> bool:
         logger.info("%s: %s", title, message)
         return False
     return result == 6  # IDYES
+
+
+def webview2_version() -> str:
+    """Installed Edge WebView2 runtime version ('' when unknown/missing)."""
+    if os.name != "nt":
+        return "n/a (non-Windows)"
+    try:
+        import winreg
+    except ImportError:
+        return ""
+    key_path = rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{_WEBVIEW2_CLIENT_GUID}"
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for path in (key_path, key_path.replace(r"SOFTWARE\WOW6432Node", "SOFTWARE")):
+            try:
+                with winreg.OpenKey(hive, path) as key:
+                    version, _ = winreg.QueryValueEx(key, "pv")
+                if version and str(version) != "0.0.0.0":
+                    return str(version)
+            except OSError:
+                continue
+    return ""
 
 
 def is_webview2_installed() -> bool:
@@ -477,10 +498,16 @@ class WindowApi:
         # "WebView2 painted and ran JS" apart from a black window.
         self.splash_ready = threading.Event()
         self.app_ready = threading.Event()
+        self._created_at = time.monotonic()
+
+    def window_mode(self) -> str:
+        """'native' = OS title bar present; frontend hides custom controls."""
+        return "native"
 
     def ui_ready(self, source: str = "app") -> None:
         """Heartbeat from JS: the page loaded and JavaScript is running."""
-        logger.info("UI heartbeat received from %s", source)
+        logger.info("UI heartbeat received from %s after %.1fs",
+                    source, time.monotonic() - self._created_at)
         if source == "splash":
             self.splash_ready.set()
         else:
@@ -554,18 +581,18 @@ def splash_html(log_path: Optional[Path] = None) -> str:
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <title>DOWNLY</title><style>
   *{{box-sizing:border-box}} body{{margin:0;height:100vh;display:flex;flex-direction:column;
-  font-family:'Segoe UI',system-ui,sans-serif;background:#0B0D12;color:#F1F5F9}}
+  font-family:'Segoe UI',system-ui,sans-serif;background:#F6F7FB;color:#111827}}
   header{{display:flex;justify-content:flex-end;padding:10px 14px}}
-  button{{background:rgba(255,255,255,.08);color:#F1F5F9;border:1px solid rgba(255,255,255,.18);
+  button{{background:#FFFFFF;color:#111827;border:1px solid #D1D5DB;
   border-radius:8px;padding:6px 14px;cursor:pointer;font-size:13px}}
-  button:hover{{background:rgba(255,255,255,.16)}} #close:hover{{background:#DC2626}}
+  button:hover{{background:#EEF2FF}} #close:hover{{background:#DC2626}}
   main{{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}}
   .logo{{font-size:34px;font-weight:800;letter-spacing:2px}} .logo span{{color:#8B6CFF}}
-  .sub{{color:#94A3B8;font-size:14px;max-width:520px;line-height:1.5}}
-  .spin{{width:34px;height:34px;border-radius:50%;border:3px solid rgba(255,255,255,.15);
+  .sub{{color:#4B5563;font-size:14px;max-width:520px;line-height:1.5}}
+  .spin{{width:34px;height:34px;border-radius:50%;border:3px solid #E5E7EB;
   border-top-color:#8B6CFF;animation:s 0.9s linear infinite}} @keyframes s{{to{{transform:rotate(360deg)}}}}
   .log{{color:#64748B;font-size:12px;word-break:break-all}} .row{{display:flex;gap:10px}}
-  #error{{display:none}} #error .logo{{color:#F87171}}
+  #error{{display:none}} #error .logo{{color:#DC2626}}
 </style></head><body>
 <header class="pywebview-drag-region"><button id="close" title="Close">&#10005;</button></header>
 <main id="loading" class="pywebview-drag-region">
@@ -661,8 +688,8 @@ def run_app_window(
     except OSError:
         logger.warning("Could not create WebView2 storage dir; using default", exc_info=True)
     logger.info(
-        "Opening app window url=%s webview2_installed=%s storage=%s log=%s",
-        url, is_webview2_installed(), storage_path, log_path,
+        "Opening app window url=%s webview2_version=%s storage=%s log=%s",
+        url, webview2_version() or "MISSING", storage_path, log_path,
     )
 
     fallback = {"requested": False}
@@ -675,22 +702,37 @@ def run_app_window(
             width=width,
             height=height,
             min_size=(800, 560),
-            background_color="#0B0D12",
+            # Light background matching the UI: a paint failure must be
+            # visible, never a black void.
+            background_color="#F6F7FB",
             text_select=True,
-            # No native title bar: the app header is the title bar. It carries
-            # the pywebview-drag-region class for dragging and renders its own
-            # minimize / maximize / close buttons via window.pywebview.api.
-            frameless=True,
+            # Native title bar (v1.3.2): frameless + WebView2 painted a
+            # pure-black window on owner/friend machines even for the
+            # splash page. A working app beats a frameless black screen;
+            # the frontend hides its custom controls in native mode.
+            frameless=False,
             easy_drag=False,
             js_api=window_api,
         )
         window_api._attach(window)
+        logger.info("Native window created (frameless=False) at t=0")
+        _events = getattr(window, "events", None)
+        if _events is not None:
+            for _name in ("before_show", "shown", "loaded", "closing"):
+                try:
+                    getattr(_events, _name).__iadd__(
+                        (lambda n: lambda *a: logger.info(
+                            "Window event %s after %.1fs", n,
+                            time.monotonic() - window_api._created_at))(_name)
+                    )
+                except Exception:
+                    logger.debug("Window event %s unavailable", _name, exc_info=True)
         if app_window is not None:
             app_window.attach(window)
 
         def loader() -> None:
             """Verify the UI is really served, then navigate to it."""
-            if not window_api.splash_ready.wait(timeout=15):
+            if not window_api.splash_ready.wait(timeout=3):
                 logger.warning("Splash heartbeat not received; WebView2 may not be painting")
             ok, detail = False, "not checked"
             for _ in range(20):
@@ -718,34 +760,36 @@ def run_app_window(
         def watchdog() -> None:
             """Never leave the user staring at a black window.
 
-            If neither the splash nor the app reports a JS heartbeat, the
-            WebView2 surface is not painting/running. A native dialog is
-            visible even then; Yes closes the window and the caller opens
-            the system browser instead.
+            Purely time-based from window creation: if the splash itself
+            does not paint, no JS heartbeat ever starts, so waiting on JS
+            would wait forever. 10s without the app heartbeat -> native
+            dialog (visible even over a black WebView2 surface); Yes
+            closes the window and the caller opens the system browser.
             """
-            if window_api.app_ready.wait(timeout=35):
-                return
-            if window_api.splash_ready.is_set():
-                # Splash painted but the app did not: give it a little
-                # longer, then offer the fallback once.
-                if window_api.app_ready.wait(timeout=25):
+            for attempt in range(2):
+                if window_api.app_ready.wait(timeout=10 if attempt == 0 else 20):
                     return
-            logger.error("UI heartbeat timeout: splash=%s app=%s",
-                         window_api.splash_ready.is_set(), window_api.app_ready.is_set())
-            wants_browser = ask_yes_no(
-                APP_NAME,
-                "DOWNLY's app window is not displaying its interface "
-                "(black/blank window).\n\n"
-                "Click Yes to open DOWNLY in your web browser instead.\n"
-                "Click No to keep waiting in the app window."
-                + (f"\n\nLog file:\n{log_path}" if log_path else ""),
-            )
-            if wants_browser and not window_api.app_ready.is_set():
-                fallback["requested"] = True
-                try:
-                    window.destroy()
-                except Exception:
-                    pass
+                logger.error(
+                    "UI heartbeat timeout attempt=%d splash=%s app=%s elapsed=%.1fs",
+                    attempt + 1, window_api.splash_ready.is_set(),
+                    window_api.app_ready.is_set(),
+                    time.monotonic() - window_api._created_at,
+                )
+                wants_browser = ask_yes_no(
+                    APP_NAME,
+                    "DOWNLY's app window is not displaying its interface "
+                    "(black/blank window).\n\n"
+                    "Click Yes to open DOWNLY in your web browser instead.\n"
+                    "Click No to keep waiting in the app window."
+                    + (f"\n\nLog file:\n{log_path}" if log_path else ""),
+                )
+                if wants_browser and not window_api.app_ready.is_set():
+                    fallback["requested"] = True
+                    try:
+                        window.destroy()
+                    except Exception:
+                        pass
+                    return
 
         threading.Thread(target=loader, name="downly-window-loader", daemon=True).start()
         threading.Thread(target=watchdog, name="downly-window-watchdog", daemon=True).start()
