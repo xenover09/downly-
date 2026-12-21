@@ -13,7 +13,7 @@ recommended one-directory distribution.
 import os
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 BACKEND = ROOT / "backend"
@@ -25,9 +25,11 @@ VERSION_INFO = ROOT / "packaging" / "version_info.txt"
 missing = [
     str(path)
     for path in (
-       FRONTEND_DIST / "index.html",
+        FRONTEND_DIST / "index.html",
         VENDOR_BIN / "ffmpeg.exe",
-        VENDOR_BIN / "ffprobe.exe",
+        # ffprobe.exe is intentionally not bundled: nothing in the app
+        # invokes it (checked by grep), and it added ~165 MB.
+        # node.exe stays: yt-dlp's YouTube JS challenge solver needs it.
         VENDOR_BIN / "node.exe",
     )
     if not path.is_file()
@@ -42,11 +44,14 @@ if missing:
 datas = [
     (str(FRONTEND_DIST), "frontend_dist"),
     (str(VENDOR_BIN / "ffmpeg.exe"), "bin"),
-    (str(VENDOR_BIN / "ffprobe.exe"), "bin"),
     (str(VENDOR_BIN / "node.exe"), "bin"),
 ]
 # yt-dlp-ejs ships JavaScript solver payloads loaded as package data.
 datas += collect_data_files("yt_dlp_ejs", includes=["**/*.js"])
+# pywebview ships platform backends and .NET interop payloads that
+# PyInstaller cannot discover statically.
+_webview_datas, _webview_binaries, _webview_hidden = collect_all("webview")
+datas += _webview_datas
 if ICON.is_file():
     datas.append((str(ICON), "."))
 
@@ -64,16 +69,22 @@ hiddenimports = [
     "uvicorn.lifespan",
     "uvicorn.lifespan.on",
     "pystray._win32",
+    # Native app window (pywebview -> Edge WebView2 on Windows).
+    "webview",
+    "webview.platforms.edgechromium",
+    "clr",
+    "pythonnet",
     "yt_dlp_ejs.yt.solver",
 ]
 # yt-dlp's lazy extractors load the real extractor modules dynamically
 # (importlib.import_module), which PyInstaller cannot discover statically.
 hiddenimports += collect_submodules("yt_dlp.extractor")
+hiddenimports += _webview_hidden
 
 a = Analysis(
     [str(BACKEND / "downly_desktop.py")],
     pathex=[str(BACKEND)],
-    binaries=[],
+    binaries=_webview_binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

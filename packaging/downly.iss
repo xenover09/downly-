@@ -1,0 +1,60 @@
+; Inno Setup script for DOWNLY (free installer).
+; Compile after build_windows_exe.ps1 has produced release\DOWNLY\:
+;   ISCC.exe /DAppVersion=1.0.0 packaging\downly.iss
+; Output: release\DOWNLY-Setup.exe
+
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
+
+#define AppName "DOWNLY"
+#define AppPublisher "xenover09"
+#define AppURL "https://github.com/xenover09/downly-"
+#define AppExeName "DOWNLY.exe"
+
+[Setup]
+AppId={{8F3B2C4E-6A1D-4E7B-9C2A-000000000001}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppPublisher={#AppPublisher}
+AppPublisherURL={#AppURL}
+AppSupportURL={#AppURL}/issues
+DefaultDirName={autopf}\{#AppName}
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+LicenseFile=
+OutputDir=..\release
+OutputBaseFilename=DOWNLY-Setup
+SetupIconFile=..\vendor\downly.ico
+UninstallDisplayIcon={app}\{#AppExeName}
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+; The whole PyInstaller one-directory build, keeping its internal layout.
+Source: "..\release\DOWNLY\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"
+Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; Remove runtime leftovers the app may create next to the executable.
+Type: filesandordirs; Name: "{app}\_internal"
