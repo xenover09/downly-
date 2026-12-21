@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -78,10 +79,10 @@ BEST_SELECTOR = (
 )
 AUDIO_SELECTOR = "bestaudio/best"
 # Used when FFmpeg is unavailable: pick a single-file stream so yt-dlp never needs to merge.
-PROGRESSIVE_BEST_SELECTOR = (
-    "best[width<=1920][height<=1920][ext=mp4][vcodec^=avc1]"
-    "/best[width<=1920][height<=1920][ext=mp4]/best[width<=1920][height<=1920]/best"
-)
+# Without FFmpeg there is no merge and no codec validation, so the selector
+# itself must guarantee a single-file H.264+AAC MP4. No generic fallbacks:
+# "/best[ext=mp4]" can be AV1-in-MP4, which is exactly what VLC refused.
+PROGRESSIVE_BEST_SELECTOR = "best[width<=1920][height<=1920][ext=mp4][vcodec^=avc1][acodec^=mp4a]"
 _HEIGHT_SELECTOR_RE = re.compile(
     r"^bestvideo\[height<=(\d+)\]\[ext=mp4\]\[vcodec\^=avc1\]\+bestaudio\[ext=m4a\]\[acodec\^=mp4a\]"
     r"/bestvideo\[height<=\1\]\[ext=mp4\]\[vcodec\^=avc1\]\+bestaudio\[ext=m4a\]"
@@ -92,8 +93,7 @@ _HEIGHT_SELECTOR_RE = re.compile(
     r"/best\[height<=\1\]/best$"
 )
 _PROGRESSIVE_HEIGHT_SELECTOR_RE = re.compile(
-    r"^best\[height<=(\d+)\]\[ext=mp4\]\[vcodec\^=avc1\]"
-    r"/best\[height<=\1\]\[ext=mp4\]/best\[height<=\1\]/best$"
+    r"^best\[height<=(\d+)\]\[ext=mp4\]\[vcodec\^=avc1\]\[acodec\^=mp4a\]$"
 )
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -280,31 +280,58 @@ def _resolve_executable(candidate: Optional[str]) -> Optional[str]:
     return None
 
 
-def _bundled_ffmpeg_candidates() -> list[str]:
-    """FFmpeg shipped alongside the project (vendor/bin) or the packaged desktop app."""
-    roots: list[Path] = []
+def _bundled_bin_dirs() -> list[Path]:
+    """Directories that may contain bundled ffmpeg/node binaries.
+
+    Packaged (PyInstaller one-directory) layout: DOWNLY.exe next to
+    _internal/bin/ffmpeg.exe + node.exe, with sys._MEIPASS == _internal.
+    The engine must find them by itself -- relying on the launcher having
+    set FFMPEG_PATH/PATH first meant a partial install (or antivirus
+    quarantine of one file) silently lost FFmpeg and validation.
+    """
+    dirs: list[Path] = []
     env_bin = os.environ.get("DOWNLY_BIN_DIR")
     if env_bin:
-        roots.append(Path(env_bin))
-    # backend/app/services/ytdlp_engine.py -> repository root is three parents up.
+        dirs.append(Path(env_bin))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        dirs.append(Path(meipass) / "bin")
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        dirs.extend([exe_dir / "_internal" / "bin", exe_dir / "bin"])
     here = Path(__file__).resolve()
-    roots.extend(here.parents[:4])
+    for root in here.parents[:4]:
+        dirs.extend([root / "vendor" / "bin", root / "vendor" / "ffmpeg" / "bin", root / "bin"])
     try:
-        roots.extend(list(Path.cwd().resolve().parents[:3]) + [Path.cwd().resolve()])
+        cwd = Path.cwd().resolve()
+        for root in list(cwd.parents[:3]) + [cwd]:
+            dirs.append(root / "vendor" / "bin")
     except OSError:  # pragma: no cover - cwd may be unavailable
         pass
-    candidates: list[str] = []
     seen: set[str] = set()
-    for root in roots:
-        for relative in ("vendor/bin", "vendor/ffmpeg/bin"):
-            base = root / relative
-            for name in ("ffmpeg.exe", "ffmpeg") if os.name == "nt" else ("ffmpeg",):
-                candidate = str(base / name)
-                if candidate in seen:
-                    continue
-                seen.add(candidate)
-                candidates.append(candidate)
-    return candidates
+    unique: list[Path] = []
+    for d in dirs:
+        key = str(d)
+        if key not in seen:
+            seen.add(key)
+            unique.append(d)
+    return unique
+
+
+def _bundled_binary(name: str) -> Optional[str]:
+    names = (f"{name}.exe", name) if os.name == "nt" else (name,)
+    for base in _bundled_bin_dirs():
+        for candidate_name in names:
+            candidate = base / candidate_name
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _bundled_ffmpeg_candidates() -> list[str]:
+    """FFmpeg shipped alongside the project (vendor/bin) or the packaged desktop app."""
+    names = ("ffmpeg.exe", "ffmpeg") if os.name == "nt" else ("ffmpeg",)
+    return [str(base / name) for base in _bundled_bin_dirs() for name in names]
 
 
 def resolve_ffmpeg_path(settings: Settings) -> Optional[str]:
@@ -362,11 +389,21 @@ def resolve_ffmpeg_path(settings: Settings) -> Optional[str]:
     return None
 
 
+def resolve_node_path() -> Optional[str]:
+    """Bundled node.exe first (packaged app), then PATH. Explicit path so
+    yt-dlp's JS challenge solver works even if PATH was never prepared."""
+    return _bundled_binary("node") or shutil.which("node")
+
+
 def _js_runtimes() -> Optional[dict[str, dict[str, Any]]]:
     """Enable a JavaScript runtime for YouTube challenge solving when available."""
-    for runtime in ("node", "deno", "bun"):
-        if shutil.which(runtime):
-            return {runtime: {}}
+    node = resolve_node_path()
+    if node:
+        return {"node": {"path": node}}
+    for runtime in ("deno", "bun"):
+        found = shutil.which(runtime)
+        if found:
+            return {runtime: {"path": found}}
     return None
 
 
@@ -388,7 +425,8 @@ def get_engine_diagnostics(settings: Settings) -> dict[str, Any]:
         ytdlp_version = yt_dlp_version.__version__
     except Exception:  # pragma: no cover - depends on deployment install
         ytdlp_version = None
-    js_runtime = next((rt for rt in ("node", "deno", "bun") if shutil.which(rt)), None)
+    node_path = resolve_node_path()
+    js_runtime = "node" if node_path else next((rt for rt in ("deno", "bun") if shutil.which(rt)), None)
     return {
         "yt_dlp_installed": ytdlp_version is not None,
         "yt_dlp_version": ytdlp_version,
@@ -396,7 +434,7 @@ def get_engine_diagnostics(settings: Settings) -> dict[str, Any]:
         "ffmpeg_path": ffmpeg_path,
         "ejs_installed": _ejs_installed(),
         "js_runtime": js_runtime,
-        "js_runtime_path": shutil.which(js_runtime) if js_runtime else None,
+        "js_runtime_path": node_path or (shutil.which(js_runtime) if js_runtime else None),
     }
 
 
@@ -431,7 +469,6 @@ def _base_options(settings: Settings) -> dict[str, Any]:
         "skip_unavailable_fragments": False,
         "noprogress": True,
         "logger": _DebugLogger(),
-        "remote_components": {"ejs:github"},
         # Parallel DASH/HLS fragments + 10 MB HTTP chunks: YouTube throttles a
         # single connection hard, chunked requests keep the pipe full.
         "concurrent_fragment_downloads": 8,
@@ -440,6 +477,12 @@ def _base_options(settings: Settings) -> dict[str, Any]:
     cache_dir = _ytdlp_cache_dir()
     if cache_dir:
         options["cachedir"] = cache_dir
+    # yt-dlp-ejs is bundled with the app; only allow downloading the solver
+    # component from GitHub when the local package is missing. Forcing the
+    # remote component made first-run inspection fail/slow on machines
+    # where GitHub is blocked or antivirus interferes.
+    if not _ejs_installed():
+        options["remote_components"] = {"ejs:github"}
     js_runtimes = _js_runtimes()
     if js_runtimes:
         options["js_runtimes"] = js_runtimes
@@ -469,6 +512,20 @@ def _is_ffmpeg_error(message: str) -> bool:
 def _map_extractor_exception(exc: Exception) -> DownlyError:
     message = str(exc)
     lowered = message.lower()
+    if any(marker in lowered for marker in (
+        "challenge solver", "js runtime", "javascript runtime", "no supported javascript",
+        "ejs", "remote component", "signature solving", "n challenge",
+    )):
+        return DownlyError(
+            "YouTube verification could not run on this PC.",
+            code="solver_unavailable",
+            status_code=503,
+            detail=(
+                "DOWNLY could not run its bundled JavaScript solver (node). "
+                "Reinstall DOWNLY, make sure antivirus did not quarantine files "
+                "in the DOWNLY folder, then try again."
+            ),
+        )
     if _is_ffmpeg_error(message):
         return DownlyError(
             "FFmpeg is required to merge video/audio or convert MP3 on the server.",
@@ -661,10 +718,7 @@ def _progressive_video_selector(key: str, height: Optional[int] = None) -> str:
     if key == "best":
         return PROGRESSIVE_BEST_SELECTOR
     if key.startswith("height_") and height:
-        return (
-            f"best[height<={height}][ext=mp4][vcodec^=avc1]"
-            f"/best[height<={height}][ext=mp4]/best[height<={height}]/best"
-        )
+        return f"best[height<={height}][ext=mp4][vcodec^=avc1][acodec^=mp4a]"
     raise DownlyError("Unsupported format selection.", code="invalid_format", status_code=400)
 
 
@@ -1223,7 +1277,7 @@ def _validate_and_finalize(ffmpeg_path: Optional[str], file_path: Path, ext: str
                 header = handle.read(12)
             if len(header) < 12 or header[4:8] not in (b"ftyp", b"styp", b"moov", b"mdat", b"free"):
                 raise _InvalidMediaError("The downloaded file is not a valid MP4 file.")
-        logger.warning("FFmpeg unavailable; delivered %s without codec validation.", file_path.name)
+        logger.error("FFmpeg unavailable; delivered %s with signature check only (selector guaranteed H.264+AAC).", file_path.name)
         return file_path
 
     probe = _probe_media(ffmpeg_path, file_path)
@@ -1328,10 +1382,7 @@ def _perform_download_once(
             height_match = _HEIGHT_SELECTOR_RE.match(selector)
             if height_match:
                 height = height_match.group(1)
-                selector = (
-                    f"best[height<={height}][ext=mp4][vcodec^=avc1]"
-                    f"/best[height<={height}][ext=mp4]/best[height<={height}]/best"
-                )
+                selector = f"best[height<={height}][ext=mp4][vcodec^=avc1][acodec^=mp4a]"
 
     YoutubeDL = _youtube_dl_class()
     temp_dir = tempfile.mkdtemp(prefix="downly_job_")
