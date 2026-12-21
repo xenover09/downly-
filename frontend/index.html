@@ -28,7 +28,15 @@
     <meta name="twitter:image" content="https://videodownly.netlify.app/downly-logo.png" />
   </head>
   <body class="antialiased selection:bg-[#7C5CFC]/30 selection:text-[#F8FAFC]">
-    <div id="root"></div>
+    <div id="root">
+      <!-- Replaced by React on load. If the JS bundle ever fails, the user
+           sees this message instead of a pure black window. -->
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#0B0D12;color:#F1F5F9;font-family:'Segoe UI',system-ui,sans-serif;text-align:center;padding:24px">
+        <div style="font-size:32px;font-weight:800;letter-spacing:2px">DOWN<span style="color:#8B6CFF">LY</span></div>
+        <div style="color:#94A3B8;font-size:14px">Loading DOWNLY&hellip; if this stays, quit DOWNLY from the tray and start it again.</div>
+      </div>
+    </div>
+    <noscript><div style="padding:24px;font-family:sans-serif">DOWNLY needs JavaScript enabled.</div></noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
