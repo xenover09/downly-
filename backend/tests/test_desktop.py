@@ -121,3 +121,24 @@ def test_desktop_port_and_frontend_layouts(tmp_path: Path, monkeypatch) -> None:
     bundled = tmp_path / "frontend_dist"
     bundled.mkdir()
     assert desktop.frontend_dir() == bundled
+
+
+def test_parse_args_window_flags() -> None:
+    from app.desktop import parse_args
+
+    assert parse_args([]).no_window is False
+    assert parse_args(["--no-window"]).no_window is True
+    assert parse_args(["--self-test"]).self_test is True
+
+
+def test_webview2_check_is_permissive_off_windows(monkeypatch) -> None:
+    from app import desktop
+
+    monkeypatch.setattr(desktop.os, "name", "posix")
+    assert desktop.is_webview2_installed() is True
+
+
+def test_app_window_show_without_window_returns_false() -> None:
+    from app.desktop import AppWindow
+
+    assert AppWindow().show() is False
