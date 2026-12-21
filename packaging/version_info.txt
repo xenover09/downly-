@@ -19,12 +19,12 @@ VSVersionInfo(
           '040904B0',
           [
             StringStruct('CompanyName', 'Xenover !'),
-            StringStruct('FileDescription', 'DOWNLY - Media Downloader'),
+            StringStruct('FileDescription', 'Downly - Media Downloader'),
             StringStruct('FileVersion', '1.0.0.0'),
             StringStruct('InternalName', 'DOWNLY'),
             StringStruct('LegalCopyright', 'DOWNLY'),
             StringStruct('OriginalFilename', 'DOWNLY.exe'),
-            StringStruct('ProductName', 'DOWNLY'),
+            StringStruct('ProductName', 'Downly'),
             StringStruct('ProductVersion', '1.0.0')
           ]
         )

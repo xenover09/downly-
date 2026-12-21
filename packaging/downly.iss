@@ -7,7 +7,7 @@
   #define AppVersion "1.0.0"
 #endif
 
-#define AppName "DOWNLY"
+#define AppName "Downly"
 #define AppPublisher "Xenover !"
 #define AppURL "https://github.com/xenover09/downly-"
 #define AppExeName "DOWNLY.exe"
