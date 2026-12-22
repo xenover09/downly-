@@ -278,7 +278,7 @@ describe("AboutPage", () => {
         </Routes>
       </MemoryRouter>
     );
-    expect(screen.getByText(/^Version 1\.4\.0$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Version 1\.4\.1$/)).toBeInTheDocument();
     expect(screen.queryByText(/Version 1\.3\.0/)).not.toBeInTheDocument();
   });
 });

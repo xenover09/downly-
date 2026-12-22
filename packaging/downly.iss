@@ -1,10 +1,10 @@
 ; Inno Setup script for DOWNLY (free installer).
 ; Compile after build_windows_exe.ps1 has produced release\DOWNLY\:
-;   ISCC.exe /DAppVersion=1.4.0 packaging\downly.iss
+;   ISCC.exe /DAppVersion=1.4.1 packaging\downly.iss
 ; Output: release\DOWNLY-Setup.exe
 
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.4.1"
 #endif
 
 #define AppName "Downly"

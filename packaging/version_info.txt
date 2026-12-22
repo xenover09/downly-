@@ -3,8 +3,8 @@
 # Windows version resource for DOWNLY.exe
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 4, 0, 0),
-    prodvers=(1, 4, 0, 0),
+    filevers=(1, 4, 1, 0),
+    prodvers=(1, 4, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -20,12 +20,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'Xenover !'),
             StringStruct('FileDescription', 'Downly - Media Downloader'),
-            StringStruct('FileVersion', '1.4.0.0'),
+            StringStruct('FileVersion', '1.4.1.0'),
             StringStruct('InternalName', 'DOWNLY'),
             StringStruct('LegalCopyright', 'DOWNLY'),
             StringStruct('OriginalFilename', 'DOWNLY.exe'),
             StringStruct('ProductName', 'Downly'),
-            StringStruct('ProductVersion', '1.4.0')
+            StringStruct('ProductVersion', '1.4.1')
           ]
         )
       ]
