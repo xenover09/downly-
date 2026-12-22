@@ -125,11 +125,24 @@ def test_splash_is_visible_closable_and_reports_heartbeat(tmp_path: Path) -> Non
 
 def test_window_api_heartbeat_events() -> None:
     api = WindowApi(url=BASE_URL)
-    assert not api.splash_ready.is_set() and not api.app_ready.is_set()
+    assert not api._splash_ready.is_set() and not api._app_ready.is_set()
     api.ui_ready("splash")
-    assert api.splash_ready.is_set() and not api.app_ready.is_set()
+    assert api._splash_ready.is_set() and not api._app_ready.is_set()
     api.ui_ready("app")
-    assert api.app_ready.is_set()
+    assert api._app_ready.is_set()
+    api.ui_ready("paint")
+    assert api._paint_ready.is_set()
+
+
+def test_window_api_does_not_leak_public_attributes() -> None:
+    api = WindowApi(url=BASE_URL)
+    # pywebview exposes public attributes through window.pywebview.api; the
+    # heartbeat events must stay private or the JS API gets polluted with
+    # non-callable threading.Event objects.
+    for name in ("splash_ready", "app_ready", "paint_ready", "url", "window"):
+        assert not hasattr(api, name)
+    for name in ("window_mode", "ui_ready", "open_in_browser", "minimize", "toggle_maximize", "is_maximized", "close"):
+        assert callable(getattr(api, name))
 
 
 def test_desktop_app_serves_shell_with_assets(tmp_path: Path) -> None:
@@ -150,15 +163,15 @@ def test_self_test_flags_missing_frontend_assets(tmp_path: Path) -> None:
     assert any("assets missing" in p for p in problems)
 
 
-def test_window_is_frameless_with_light_background() -> None:
-    """v1.4.0: frameless custom window restored, light bg anti-black."""
+def test_window_is_frameless_with_dark_background() -> None:
+    """Frameless custom window; dark background matching the app UI."""
     import inspect
 
     src = inspect.getsource(desktop.run_app_window)
     assert "frameless=True" in src
     assert "frameless=False" not in src
-    assert 'background_color="#F6F7FB"' in src
-    assert "#0B0D12" not in src
+    assert 'background_color="#070913"' in src
+    assert "#F6F7FB" not in src
 
 
 def test_watchdog_is_time_based_and_fast() -> None:
@@ -175,10 +188,53 @@ def test_window_api_reports_frameless_mode() -> None:
     assert WindowApi(url=BASE_URL).window_mode() == "frameless"
 
 
-def test_splash_is_light_not_black(tmp_path: Path) -> None:
+def test_splash_is_dark_not_white(tmp_path: Path) -> None:
     html = splash_html(tmp_path / "downly.log")
-    assert "#F6F7FB" in html
-    assert "#0B0D12" not in html
+    assert "#070913" in html
+    assert "#F6F7FB" not in html
+
+
+class _Frame:
+    def __init__(self, x: int, y: int, width: int, height: int) -> None:
+        self.X = self.Left = x
+        self.Y = self.Top = y
+        self.Width = width
+        self.Height = height
+
+
+class _Screen:
+    def __init__(self, width: int, height: int, frame: _Frame) -> None:
+        self.x = 0
+        self.y = 0
+        self.width = width
+        self.height = height
+        self.frame = frame
+        self.scale = 1.0
+
+
+class _WebView:
+    def __init__(self, screen: _Screen) -> None:
+        self.screens = [screen]
+
+
+def test_window_geometry_clamps_to_work_area_and_centers() -> None:
+    # 1366x768 laptop with a 40px taskbar: window must stay above the taskbar
+    # and inside the screen horizontally.
+    wv = _WebView(_Screen(1366, 768, _Frame(0, 0, 1366, 728)))
+    width, height, x, y = desktop._window_geometry(wv)
+    assert (width, height) == (1280, 696)
+    assert x == 43 and y == 16
+    assert x + width <= 1366
+    assert y + height <= 728
+
+
+def test_window_geometry_defaults_on_large_screen() -> None:
+    wv = _WebView(_Screen(1920, 1080, _Frame(0, 0, 1920, 1040)))
+    assert desktop._window_geometry(wv) == (1280, 820, 320, 110)
+
+
+def test_dom_ready_check_targets_react_root() -> None:
+    assert "getElementById('root')" in desktop._DOM_READY_JS
 
 
 def test_build_browser_args_forces_software_rendering():

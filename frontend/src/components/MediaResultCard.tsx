@@ -14,6 +14,7 @@ import {
   ImageDown,
   Info,
   Loader2,
+  Pause,
   Play,
   RefreshCw,
   RotateCcw,
@@ -41,10 +42,13 @@ interface MediaResultCardProps {
   downloadProgress: number | null;
   downloadProgressInfo: DownloadProgressInfo | null;
   downloadError: DownloadErrorInfo | null;
+  isPaused?: boolean;
   downloadedFilename?: string | null;
   savedToLibrary?: boolean;
   onSelectFormat: (formatId: string) => void;
   onDownload: () => void;
+  onPause: () => void;
+  onResume: () => void;
   onCancel: () => void;
   onRetry: () => void;
   onRefetch: () => void;
@@ -59,10 +63,13 @@ export const MediaResultCard: React.FC<MediaResultCardProps> = ({
   downloadProgress,
   downloadProgressInfo,
   downloadError,
+  isPaused = false,
   downloadedFilename,
   savedToLibrary = false,
   onSelectFormat,
   onDownload,
+  onPause,
+  onResume,
   onCancel,
   onRetry,
   onRefetch,
@@ -503,8 +510,12 @@ export const MediaResultCard: React.FC<MediaResultCardProps> = ({
                 >
                   {isDownloading ? (
                     <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Downloading...
+                      {isPaused ? (
+                        <Pause className="h-4 w-4" />
+                      ) : (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      )}
+                      {isPaused ? "Paused" : "Downloading..."}
                     </>
                   ) : isCompleted ? (
                     <>
@@ -518,6 +529,26 @@ export const MediaResultCard: React.FC<MediaResultCardProps> = ({
                     </>
                   )}
                 </button>
+                {isDownloading && !isPaused && (
+                  <button
+                    type="button"
+                    onClick={onPause}
+                    className="btn-secondary min-h-[42px] px-4 py-2.5 text-[13px]"
+                  >
+                    <Pause className="h-4 w-4" />
+                    Pause
+                  </button>
+                )}
+                {isDownloading && isPaused && (
+                  <button
+                    type="button"
+                    onClick={onResume}
+                    className="btn-primary min-h-[42px] px-4 py-2.5 text-[13px]"
+                  >
+                    <Play className="h-4 w-4" />
+                    Resume
+                  </button>
+                )}
                 {isDownloading && (
                   <button
                     type="button"
@@ -537,10 +568,17 @@ export const MediaResultCard: React.FC<MediaResultCardProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="min-w-0 truncate font-medium text-downly-text">
-                      {info?.statusText || "Downloading media…"}
+                      {info?.statusText || (isPaused ? "Download paused." : "Downloading media…")}
                     </span>
-                    <span className="shrink-0 rounded-md bg-downly-accent/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-downly-accent">
-                      {progressValue}%
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {isPaused && (
+                        <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-300">
+                          Paused
+                        </span>
+                      )}
+                      <span className="rounded-md bg-downly-accent/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-downly-accent">
+                        {progressValue}%
+                      </span>
                     </span>
                   </div>
                   <div
@@ -553,11 +591,16 @@ export const MediaResultCard: React.FC<MediaResultCardProps> = ({
                   >
                     <div
                       className={`h-full rounded-full bg-gradient-to-r from-[#7C5CFC] via-[#6D77F7] to-[#22D3EE] transition-[width] duration-300 ease-out ${
-                        prefersReducedMotion ? "" : "progress-sheen"
+                        prefersReducedMotion || isPaused ? "" : "progress-sheen"
                       }`}
                       style={{ width: `${Math.max(progressValue, 4)}%` }}
                     />
                   </div>
+                  {isPaused && (
+                    <p className="mt-2 text-[11px] leading-relaxed text-downly-textSecondary">
+                      Partial data is kept safe. Press Resume to continue where the download stopped.
+                    </p>
+                  )}
                   {hasProgressMeta && (
                     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-downly-textSecondary">
                       {downloadedText && <span>{downloadedText}</span>}

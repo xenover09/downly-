@@ -484,6 +484,101 @@ describe("DownloaderWorkspace", () => {
     ).toBe(true);
   });
 
+  it("pauses and resumes an active download job and completes it", async () => {
+    const pausedJob = {
+      ...baseJob,
+      status: "paused",
+      stage: "paused",
+      progress: 35,
+      status_text: "Download paused.",
+      downloaded_bytes: 2,
+      total_bytes: 4,
+      download_url: null,
+    };
+    let phase: "running" | "paused" | "completed" = "running";
+    const calls: Array<{ url: string; method: string }> = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        const method = (init?.method || "GET").toUpperCase();
+        calls.push({ url, method });
+        if (url.endsWith("/api/v1/media/engine/inspect")) return jsonResponse(engineInspect);
+        if (url.endsWith("/api/v1/media/engine/jobs") && method === "POST") {
+          return jsonResponse(runningJob, 202);
+        }
+        if (url.endsWith("/api/v1/media/engine/jobs/job-1/pause") && method === "POST") {
+          phase = "paused";
+          return jsonResponse(pausedJob, 202);
+        }
+        if (url.endsWith("/api/v1/media/engine/jobs/job-1/resume") && method === "POST") {
+          phase = "completed";
+          return jsonResponse(
+            { ...runningJob, status: "queued", stage: "queued", status_text: "Resuming download…" },
+            202
+          );
+        }
+        if (url.endsWith("/api/v1/media/engine/jobs/job-1") && method === "GET") {
+          if (phase === "paused") return jsonResponse(pausedJob);
+          if (phase === "completed") return jsonResponse(completedJob);
+          return jsonResponse(runningJob);
+        }
+        if (url.endsWith("/api/v1/media/engine/jobs/job-1/save") && method === "POST") {
+          return jsonResponse({
+            id: "lib-1",
+            filename: "Rick Astley - Resumed.mp4",
+            title: "Rick Astley - Never Gonna Give You Up (Official Video)",
+            platform: "youtube",
+            mime_type: "video/mp4",
+            size_bytes: 4,
+            saved_at: 1700000000,
+            path: "C:\\Users\\Test\\Downloads\\DOWNLY\\Rick Astley - Resumed.mp4",
+          });
+        }
+        throw new Error(`Unexpected fetch: ${method} ${url}`);
+      });
+
+    const user = userEvent.setup();
+    render(<DownloaderWorkspace />);
+
+    await user.type(screen.getByLabelText(/media url/i), "https://youtu.be/dQw4w9WgXcQ");
+    await user.click(screen.getByRole("button", { name: /get media/i }));
+    await screen.findByText("Rick Astley - Never Gonna Give You Up (Official Video)");
+    await user.click(screen.getByRole("button", { name: /^download$/i }));
+
+    const pauseButton = await screen.findByRole("button", { name: /^pause$/i });
+    await user.click(pauseButton);
+
+    const resumeButton = await screen.findByRole("button", { name: /^resume$/i });
+    expect(resumeButton).toBeEnabled();
+    expect(screen.getByText("Download paused.")).toBeInTheDocument();
+    expect(screen.getByText(/partial data is kept safe/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^pause$/i })).not.toBeInTheDocument();
+    expect(
+      fetchSpy.mock.calls.some(
+        ([input, init]) =>
+          String(input).endsWith("/api/v1/media/engine/jobs/job-1/pause") &&
+          (init?.method || "GET").toUpperCase() === "POST"
+      )
+    ).toBe(true);
+
+    await user.click(resumeButton);
+
+    await waitFor(
+      () => {
+        expect(
+          screen.getAllByText(/Saved Rick Astley - Resumed\.mp4 to Recent Downloads\./).length
+        ).toBeGreaterThan(0);
+      },
+      { timeout: 3000 }
+    );
+    expect(
+      calls.some(
+        (call) => call.method === "POST" && call.url.endsWith("/api/v1/media/engine/jobs/job-1/resume")
+      )
+    ).toBe(true);
+  });
+
   it("cancels an active download job", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

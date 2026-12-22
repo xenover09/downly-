@@ -6,8 +6,8 @@
     Produces a self-contained Windows application containing:
       - the FastAPI backend (PyInstaller-frozen Python runtime)
       - the production React frontend
-      - FFmpeg essentials build (for merging streams / MP3 conversion;
-        ffprobe is not bundled because the app never invokes it)
+      - FFmpeg essentials build (merging streams, MP3 conversion, and strict
+        FFprobe MP4/MP3 container + codec validation)
       - Node.js (for yt-dlp YouTube JS challenge solving)
       - pywebview, so DOWNLY opens in its own app window (WebView2)
 
@@ -35,12 +35,21 @@ param(
     [switch]$OneFile,
     [switch]$NoZip,
     [switch]$Installer,
-    [string]$Version = "1.0.0"
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
+
+if (-not $Version) {
+    $versionFile = Join-Path $Root "backend\app\version.py"
+    if (Test-Path $versionFile) {
+        $versionMatch = Select-String -Path $versionFile -Pattern 'APP_VERSION\s*=\s*["'']([^"'']+)["'']' | Select-Object -First 1
+        if ($versionMatch) { $Version = $versionMatch.Matches[0].Groups[1].Value }
+    }
+    if (-not $Version) { throw "Could not determine app version. Pass -Version x.y.z." }
+}
 
 $Backend = Join-Path $Root "backend"
 $Frontend = Join-Path $Root "frontend"
@@ -69,11 +78,19 @@ Write-Step "Stamping version $Version"
 $versionParts = $Version.Split(".")
 while ($versionParts.Count -lt 3) { $versionParts += "0" }
 $versionTuple = ($versionParts[0..2] -join ", ") + ", 0"
-@"
+$versionFile = Join-Path $Backend "app\version.py"
+$existingVersion = ""
+if (Test-Path $versionFile) {
+    $existingMatch = Select-String -Path $versionFile -Pattern 'APP_VERSION\s*=\s*["'']([^"'']+)["'']' | Select-Object -First 1
+    if ($existingMatch) { $existingVersion = $existingMatch.Matches[0].Groups[1].Value }
+}
+if ($existingVersion -ne $Version) {
+    @"
 """Single source of truth for the DOWNLY version (stamped by build)."""
 
 APP_VERSION = "$Version"
-"@ | Set-Content -Path (Join-Path $Backend "app\version.py") -Encoding utf8
+"@ | Set-Content -Path $versionFile -Encoding utf8
+}
 $versionInfo = Get-Content (Join-Path $Root "packaging\version_info.txt") -Raw
 $versionInfo = $versionInfo -replace "filevers=\([0-9, ]+\)", "filevers=($versionTuple)"
 $versionInfo = $versionInfo -replace "prodvers=\([0-9, ]+\)", "prodvers=($versionTuple)"
@@ -117,10 +134,11 @@ if (-not (Test-Path (Join-Path $Frontend "dist\index.html"))) {
 # ---------------------------------------------------------------------- vendor
 New-Item -ItemType Directory -Force -Path $VendorBin | Out-Null
 
-if (-not (Test-Path (Join-Path $VendorBin "ffmpeg.exe"))) {
-    # Essentials build (gyan.dev): far smaller than the BtbN full GPL build
-    # (~165 MB per binary) and covers merging + MP3 conversion. Only
-    # ffmpeg.exe is vendored; ffprobe.exe is not used by the app.
+$ffmpegExe = Join-Path $VendorBin "ffmpeg.exe"
+$ffprobeExe = Join-Path $VendorBin "ffprobe.exe"
+if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
+    # Essentials build (gyan.dev) covers merging, MP3 conversion and the
+    # FFprobe validation pass. Both binaries are bundled in the app.
     Write-Step "Downloading FFmpeg essentials build (gyan.dev)"
     $zip = Join-Path $env:TEMP "downly-ffmpeg-essentials.zip"
     if (-not (Test-Path $zip)) {
@@ -129,9 +147,11 @@ if (-not (Test-Path (Join-Path $VendorBin "ffmpeg.exe"))) {
     $extract = Join-Path $env:TEMP "downly-ffmpeg-extract"
     if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
     Expand-Archive -Path $zip -DestinationPath $extract -Force
-    $ffmpeg = Get-ChildItem $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
-    if (-not $ffmpeg) { throw "ffmpeg.exe was not found in the downloaded archive." }
-    Copy-Item $ffmpeg.FullName (Join-Path $VendorBin "ffmpeg.exe") -Force
+    foreach ($tool in @("ffmpeg.exe", "ffprobe.exe")) {
+        $found = Get-ChildItem $extract -Recurse -Filter $tool | Select-Object -First 1
+        if (-not $found) { throw "$tool was not found in the downloaded archive." }
+        Copy-Item $found.FullName (Join-Path $VendorBin $tool) -Force
+    }
 }
 
 if (-not (Test-Path (Join-Path $VendorBin "node.exe"))) {
@@ -237,11 +257,16 @@ if ($Installer -and -not $OneFile) {
     Write-Step "Building DOWNLY-Setup.exe (Inno Setup)"
     $isccCandidates = @(
         (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno\ISCC.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+        "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+        "C:\Program Files\Inno Setup 7\ISCC.exe",
         "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
         "C:\Program Files\Inno Setup 6\ISCC.exe"
     )
     $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-    if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) was not found. Install it from https://jrsoftware.org/isinfo.php or drop -Installer." }
+    if (-not $iscc) { throw "Inno Setup (ISCC.exe) was not found. Install Inno Setup 6 or 7 from https://jrsoftware.org/isinfo.php or drop -Installer." }
     Invoke-Checked { & $iscc "/DAppVersion=$Version" (Join-Path $Root "packaging\downly.iss") } "Inno Setup compilation failed."
     $setupPath = Join-Path $ReleaseDir "DOWNLY-Setup.exe"
     if (-not (Test-Path $setupPath)) { throw "Installer finished but $setupPath was not found." }

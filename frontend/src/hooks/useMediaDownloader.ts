@@ -7,6 +7,8 @@ import {
   getDownloadJob,
   inspectMediaUrl,
   inspectMediaWithEngine,
+  pauseDownloadJob,
+  resumeDownloadJob,
   retryDownloadJob,
   saveDownloadJobToLibrary,
 } from "../services/api";
@@ -104,6 +106,7 @@ export function useMediaDownloader() {
   const [downloadProgressInfo, setDownloadProgressInfo] =
     useState<DownloadProgressInfo | null>(null);
   const [downloadError, setDownloadError] = useState<DownloadErrorInfo | null>(null);
+  const [isPaused, setIsPaused] = useState(false);
   const [downloadedFilename, setDownloadedFilename] = useState<string | null>(null);
   const [savedToLibrary, setSavedToLibrary] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -126,6 +129,7 @@ export function useMediaDownloader() {
 
   const applyJobStatus = useCallback((job: DownloadJobStatus) => {
     setDownloadProgress(job.progress);
+    setIsPaused(job.status === "paused");
     setDownloadProgressInfo({
       percent: job.progress,
       stage: job.stage,
@@ -152,6 +156,7 @@ export function useMediaDownloader() {
     setDownloadProgress(null);
     setDownloadProgressInfo(null);
     setDownloadError(null);
+    setIsPaused(false);
     setDownloadedFilename(null);
     setSavedToLibrary(false);
   }, []);
@@ -381,6 +386,7 @@ export function useMediaDownloader() {
 
       stopActiveDownload("silent");
       setDownloadError(null);
+      setIsPaused(false);
       setDownloadedFilename(null);
       setSavedToLibrary(false);
       setDownloadProgress(0);
@@ -412,7 +418,11 @@ export function useMediaDownloader() {
         applyJobStatus(job);
 
         let pollCount = 0;
-        while (job.status === "queued" || job.status === "running") {
+        while (
+          job.status === "queued" ||
+          job.status === "running" ||
+          job.status === "paused"
+        ) {
           if (run.cancelReason !== "none") {
             throw new DOMException("Aborted", "AbortError");
           }
@@ -425,7 +435,10 @@ export function useMediaDownloader() {
           }
 
           await wait(POLL_INTERVAL_MS, run.controller.signal);
-          pollCount += 1;
+          // Time spent paused does not count toward the download timeout.
+          if (job.status !== "paused") {
+            pollCount += 1;
+          }
           job = await getDownloadJob(job.job_id, run.controller.signal);
           if (run.cancelReason !== "none") {
             throw new DOMException("Aborted", "AbortError");
@@ -535,6 +548,7 @@ export function useMediaDownloader() {
         }
         if (run.cancelReason === "user") {
           lastJobIdRef.current = null;
+          setIsPaused(false);
           setUxState("media_found");
           setDownloadProgress(null);
           setDownloadProgressInfo(null);
@@ -550,6 +564,7 @@ export function useMediaDownloader() {
           return;
         }
 
+        setIsPaused(false);
         setDownloadProgress(null);
         setDownloadProgressInfo(null);
         setUxState("media_found");
@@ -620,6 +635,38 @@ export function useMediaDownloader() {
     stopActiveDownload("user");
   }, [stopActiveDownload]);
 
+  const jobIdForControl = useCallback((): string | null => {
+    const active = activeDownloadRef.current;
+    if (active?.jobId) return active.jobId;
+    return lastJobIdRef.current;
+  }, []);
+
+  const pauseDownload = useCallback(async () => {
+    const jobId = jobIdForControl();
+    if (!jobId) return;
+    try {
+      const job = await pauseDownloadJob(jobId);
+      applyJobStatus(job);
+    } catch (err) {
+      const message =
+        err instanceof ApiClientError ? err.message : "Unable to pause the download.";
+      pushToast({ type: "error", title: "Pause failed", description: message });
+    }
+  }, [applyJobStatus, jobIdForControl, pushToast]);
+
+  const resumeDownload = useCallback(async () => {
+    const jobId = jobIdForControl();
+    if (!jobId) return;
+    try {
+      const job = await resumeDownloadJob(jobId);
+      applyJobStatus(job);
+    } catch (err) {
+      const message =
+        err instanceof ApiClientError ? err.message : "Unable to resume the download.";
+      pushToast({ type: "error", title: "Resume failed", description: message });
+    }
+  }, [applyJobStatus, jobIdForControl, pushToast]);
+
   return {
     urlInput,
     uxState,
@@ -633,6 +680,7 @@ export function useMediaDownloader() {
     downloadProgress,
     downloadProgressInfo,
     downloadError,
+    isPaused,
     downloadedFilename,
     savedToLibrary,
     toasts,
@@ -643,6 +691,8 @@ export function useMediaDownloader() {
     selectFormat,
     triggerDownload,
     cancelDownload,
+    pauseDownload,
+    resumeDownload,
     retryDownload,
     dismissToast,
   };

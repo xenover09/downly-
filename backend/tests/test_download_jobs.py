@@ -12,7 +12,12 @@ from app.core.config import Settings
 from app.core.exceptions import MediaUnavailableError
 from app.main import create_app
 from app.services import ytdlp_engine
-from app.services.ytdlp_engine import BEST_SELECTOR, DownloadCancelledError, _sign_payload
+from app.services.ytdlp_engine import (
+    BEST_SELECTOR,
+    DownloadCancelledError,
+    DownloadPausedError,
+    _sign_payload,
+)
 
 SECRET = "test-signing-secret-1234567890"
 
@@ -63,7 +68,7 @@ def wait_for_status(client: TestClient, job_id: str, statuses=None, timeout: flo
 def test_job_create_progress_stream_file_and_cleanup(monkeypatch) -> None:
     created_paths: list[Path] = []
 
-    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None):
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
         temp_dir = Path(tempfile.mkdtemp(prefix="downly_job_"))
         file_path = temp_dir / "media.mp4"
         file_path.write_bytes(b"real-job-video-bytes")
@@ -105,7 +110,7 @@ def test_job_create_progress_stream_file_and_cleanup(monkeypatch) -> None:
 def test_failed_job_returns_diagnostics_and_supports_retry(monkeypatch) -> None:
     attempts = {"count": 0}
 
-    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None):
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
         attempts["count"] += 1
         if attempts["count"] == 1:
             raise MediaUnavailableError(
@@ -148,7 +153,7 @@ def test_job_cancellation_stops_worker(monkeypatch) -> None:
     started = threading.Event()
     observed_cancel = threading.Event()
 
-    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None):
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
         progress_callback({"stage": "downloading", "progress": 25, "status_text": "Downloading media…"})
         started.set()
         for _ in range(100):
@@ -205,7 +210,7 @@ def test_job_rejects_invalid_expired_or_unknown_tokens_and_jobs() -> None:
 
 
 def test_job_status_polling_is_not_rate_limited(monkeypatch) -> None:
-    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None):
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
         time.sleep(0.15)
         temp_dir = Path(tempfile.mkdtemp(prefix="downly_job_"))
         file_path = temp_dir / "media.mp4"
@@ -229,11 +234,138 @@ def test_job_status_polling_is_not_rate_limited(monkeypatch) -> None:
         assert file_res.content == b"x"
 
 
+def test_job_pause_and_resume_preserves_partial_files(monkeypatch) -> None:
+    state: dict = {"calls": 0, "work_dirs": [], "part_exists_on_resume": False}
+    first_started = threading.Event()
+
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
+        state["calls"] += 1
+        if state["calls"] == 1:
+            temp_dir = Path(tempfile.mkdtemp(prefix="downly_job_"))
+            state["work_dirs"].append(temp_dir)
+            part = temp_dir / "media.mp4.part"
+            part.write_bytes(b"partial-bytes")
+            progress_callback(
+                {
+                    "stage": "downloading",
+                    "progress": 35,
+                    "status_text": "Downloading media...",
+                    "downloaded_bytes": 13,
+                    "total_bytes": 40,
+                }
+            )
+            first_started.set()
+            for _ in range(200):
+                if pause_event is not None and pause_event.is_set():
+                    raise DownloadPausedError(str(temp_dir))
+                time.sleep(0.02)
+            raise AssertionError("Pause was not observed in time")
+        assert work_dir is not None
+        resumed_dir = Path(work_dir)
+        state["work_dirs"].append(resumed_dir)
+        part = resumed_dir / "media.mp4.part"
+        state["part_exists_on_resume"] = part.is_file() and part.read_bytes() == b"partial-bytes"
+        out = resumed_dir / "media.mp4"
+        out.write_bytes(b"completed-after-resume")
+        return str(out), "Resumed.mp4", "video/mp4"
+
+    monkeypatch.setattr(ytdlp_engine, "download_from_payload", fake_download)
+
+    with make_client() as client:
+        created = client.post("/api/v1/media/engine/jobs", json={"token": make_token()})
+        assert created.status_code == 202
+        job_id = created.json()["job_id"]
+        assert first_started.wait(timeout=3)
+
+        pause_res = client.post(f"/api/v1/media/engine/jobs/{job_id}/pause")
+        assert pause_res.status_code == 202, pause_res.text
+        paused = wait_for_status(client, job_id, statuses={"paused"})
+        assert paused["status_text"] == "Download paused."
+        assert paused["download_url"] is None
+        assert state["work_dirs"][0].is_dir()
+
+        blocked = client.get(f"/api/v1/media/engine/jobs/{job_id}/file")
+        assert blocked.status_code == 409
+        assert blocked.json()["code"] == "job_paused"
+
+        res = client.post(f"/api/v1/media/engine/jobs/{job_id}/resume")
+        assert res.status_code == 202, res.text
+        assert res.json()["status"] in ("queued", "running", "completed")
+
+        completed = wait_for_status(client, job_id)
+        assert completed["status"] == "completed"
+        assert state["calls"] == 2
+        assert state["part_exists_on_resume"] is True
+        assert state["work_dirs"][0] == state["work_dirs"][1]
+        file_res = client.get(completed["download_url"])
+        assert file_res.status_code == 200
+        assert file_res.content == b"completed-after-resume"
+
+
+def test_cancel_paused_job_removes_preserved_work_dir(monkeypatch) -> None:
+    started = threading.Event()
+    state: dict = {}
+
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
+        temp_dir = Path(tempfile.mkdtemp(prefix="downly_job_"))
+        state["work_dir"] = temp_dir
+        (temp_dir / "media.mp4.part").write_bytes(b"partial")
+        started.set()
+        for _ in range(200):
+            if pause_event is not None and pause_event.is_set():
+                raise DownloadPausedError(str(temp_dir))
+            time.sleep(0.02)
+        raise AssertionError("Pause was not observed in time")
+
+    monkeypatch.setattr(ytdlp_engine, "download_from_payload", fake_download)
+
+    with make_client() as client:
+        created = client.post("/api/v1/media/engine/jobs", json={"token": make_token()}).json()
+        job_id = created["job_id"]
+        assert started.wait(timeout=3)
+        assert client.post(f"/api/v1/media/engine/jobs/{job_id}/pause").status_code == 202
+        wait_for_status(client, job_id, statuses={"paused"})
+        assert state["work_dir"].is_dir()
+
+        cancelled = client.delete(f"/api/v1/media/engine/jobs/{job_id}")
+        assert cancelled.status_code == 200
+        assert cancelled.json()["status"] == "cancelled"
+        assert not state["work_dir"].exists()
+
+        resume = client.post(f"/api/v1/media/engine/jobs/{job_id}/resume")
+        assert resume.status_code == 409
+        assert resume.json()["code"] == "job_not_paused"
+
+
+def test_pause_and_resume_reject_invalid_job_states(monkeypatch) -> None:
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
+        temp_dir = Path(tempfile.mkdtemp(prefix="downly_job_"))
+        out = temp_dir / "media.mp4"
+        out.write_bytes(b"done")
+        return str(out), "Done.mp4", "video/mp4"
+
+    monkeypatch.setattr(ytdlp_engine, "download_from_payload", fake_download)
+
+    with make_client() as client:
+        created = client.post("/api/v1/media/engine/jobs", json={"token": make_token()}).json()
+        job_id = created["job_id"]
+        assert wait_for_status(client, job_id)["status"] == "completed"
+        pause = client.post(f"/api/v1/media/engine/jobs/{job_id}/pause")
+        assert pause.status_code == 409
+        assert pause.json()["code"] == "job_not_active"
+        resume = client.post(f"/api/v1/media/engine/jobs/{job_id}/resume")
+        assert resume.status_code == 409
+        assert resume.json()["code"] == "job_not_paused"
+
+        missing = client.post("/api/v1/media/engine/jobs/does-not-exist/pause")
+        assert missing.status_code == 404
+
+
 def test_job_status_accepts_fractional_eta_from_ytdlp(monkeypatch) -> None:
     """yt-dlp reports ETA as a float; polling must not fail with a validation error."""
     release = threading.Event()
 
-    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None):
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
         progress_callback(
             {
                 "stage": "downloading",

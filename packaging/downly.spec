@@ -27,8 +27,9 @@ missing = [
     for path in (
         FRONTEND_DIST / "index.html",
         VENDOR_BIN / "ffmpeg.exe",
-        # ffprobe.exe is intentionally not bundled: nothing in the app
-        # invokes it (checked by grep), and it added ~165 MB.
+        # ffprobe.exe is required for strict container/codec validation of
+        # every delivered MP4/MP3 and for the packaged --self-test.
+        VENDOR_BIN / "ffprobe.exe",
         # node.exe stays: yt-dlp's YouTube JS challenge solver needs it.
         VENDOR_BIN / "node.exe",
     )
@@ -44,6 +45,7 @@ if missing:
 datas = [
     (str(FRONTEND_DIST), "frontend_dist"),
     (str(VENDOR_BIN / "ffmpeg.exe"), "bin"),
+    (str(VENDOR_BIN / "ffprobe.exe"), "bin"),
     (str(VENDOR_BIN / "node.exe"), "bin"),
 ]
 # yt-dlp-ejs ships JavaScript solver payloads loaded as package data.

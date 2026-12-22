@@ -1,7 +1,8 @@
 """Background download job manager for the DOWNLY extraction engine.
 
 Jobs run in a small bounded thread pool, report live progress, support
-cancellation/retry, and clean up their temporary files when delivered or expired.
+cancellation, pause/resume and retry, and clean up their temporary files when
+delivered, cancelled or expired.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from typing import Any, Optional
 from app.core.config import Settings
 from app.core.exceptions import DownlyError
 from app.services import ytdlp_engine
-from app.services.ytdlp_engine import DownloadCancelledError
+from app.services.ytdlp_engine import DownloadCancelledError, DownloadPausedError
 
 logger = logging.getLogger("downly.jobs")
 
@@ -38,6 +39,8 @@ class DownloadJob:
     updated_at: float
     expires_at: float
     cancel_event: threading.Event = field(default_factory=threading.Event)
+    pause_event: threading.Event = field(default_factory=threading.Event)
+    work_dir: Optional[str] = None
     filename: Optional[str] = None
     mime_type: Optional[str] = None
     file_size_bytes: Optional[int] = None
@@ -112,6 +115,16 @@ class JobManager:
     def _active_expiry(self, now: float) -> float:
         return now + max(self.settings.job_ttl_seconds * 4, 3600)
 
+    def _cleanup_job_storage_locked(self, job: DownloadJob) -> None:
+        work_dir = job.work_dir
+        job.work_dir = None
+        _remove_tree(work_dir)
+        file_path = job.file_path
+        if file_path:
+            _remove_job_output(file_path)
+            if job.status == "completed":
+                _remove_tree(os.path.dirname(file_path))
+
     def _sweep_locked(self, now: Optional[float] = None) -> None:
         now = now or time.time()
         expired_ids = [job_id for job_id, job in self._jobs.items() if job.expires_at <= now]
@@ -119,9 +132,7 @@ class JobManager:
             job = self._jobs.pop(job_id)
             if job.status in ACTIVE_STATUSES:
                 job.cancel_event.set()
-            _remove_job_output(job.file_path)
-            if job.status == "completed" and job.file_path:
-                _remove_tree(os.path.dirname(job.file_path))
+            self._cleanup_job_storage_locked(job)
 
     def _get_locked(self, job_id: str) -> DownloadJob:
         job = self._jobs.get(job_id)
@@ -193,16 +204,89 @@ class JobManager:
             job.expires_at = now + self.settings.job_ttl_seconds
             job.speed_bytes_per_sec = None
             job.eta_seconds = None
-            _remove_job_output(job.file_path)
+            self._cleanup_job_storage_locked(job)
             job.file_path = None
             return job.snapshot()
+
+    def pause_job(self, job_id: str) -> dict[str, Any]:
+        """Ask an active job to pause; the worker acknowledges asynchronously."""
+        now = time.time()
+        with self._lock:
+            self._sweep_locked(now)
+            job = self._get_locked(job_id)
+            if job.status == "paused":
+                return job.snapshot()
+            if job.status in TERMINAL_STATUSES:
+                raise DownlyError(
+                    "This download job has already finished.",
+                    code="job_not_active",
+                    status_code=409,
+                )
+            job.pause_event.set()
+            job.status_text = "Pausing download…"
+            job.updated_at = now
+            job.speed_bytes_per_sec = None
+            job.eta_seconds = None
+            return job.snapshot()
+
+    def resume_job(self, job_id: str) -> dict[str, Any]:
+        """Resume a paused job, reusing its preserved partial files."""
+        if self._closed:
+            raise DownlyError("Server is shutting down.", code="server_unavailable", status_code=503)
+        now = time.time()
+        with self._lock:
+            self._sweep_locked(now)
+            job = self._get_locked(job_id)
+            if job.status != "paused":
+                raise DownlyError(
+                    "This download job is not paused.",
+                    code="job_not_paused",
+                    status_code=409,
+                    detail=f"Current job status: {job.status}.",
+                )
+            payload = dict(job.payload)
+            if int(payload.get("exp", 0)) < int(now):
+                raise DownlyError(
+                    "Download link expired. Fetch the media again to refresh download links.",
+                    code="download_token_expired",
+                    status_code=410,
+                )
+            ytdlp_engine.validate_download_payload(payload)
+            active_count = sum(1 for other in self._jobs.values() if other.status in ACTIVE_STATUSES)
+            if active_count >= self.settings.max_active_jobs:
+                raise DownlyError(
+                    "The download queue is full. Please try again in a moment.",
+                    code="server_busy",
+                    status_code=429,
+                    detail=f"Maximum {self.settings.max_active_jobs} active download jobs are allowed.",
+                )
+            job.pause_event.clear()
+            job.status = "queued"
+            job.stage = "queued"
+            job.status_text = "Resuming download…"
+            job.error = None
+            job.speed_bytes_per_sec = None
+            job.eta_seconds = None
+            job.updated_at = now
+            job.expires_at = self._active_expiry(now)
+            snapshot = job.snapshot()
+        try:
+            self._executor.submit(self._run_job, job)
+        except RuntimeError as exc:  # executor already shut down
+            with self._lock:
+                if job.status == "queued":
+                    job.status = "paused"
+                    job.stage = "paused"
+                    job.status_text = "Download paused."
+            raise DownlyError("Server is shutting down.", code="server_unavailable", status_code=503) from exc
+        return snapshot
 
     def retry_job(self, job_id: str) -> dict[str, Any]:
         now = time.time()
         with self._lock:
             self._sweep_locked(now)
             job = self._get_locked(job_id)
-            if job.status in ACTIVE_STATUSES:
+            if job.status in ACTIVE_STATUSES or job.status == "paused":
                 raise DownlyError(
                     "This download job is still in progress.",
                     code="job_active",
@@ -222,6 +306,12 @@ class JobManager:
         with self._lock:
             self._sweep_locked()
             job = self._get_locked(job_id)
+            if job.status == "paused":
+                raise DownlyError(
+                    "Download is paused. Resume it to finish.",
+                    code="job_paused",
+                    status_code=409,
+                )
             if job.status in ACTIVE_STATUSES:
                 raise DownlyError(
                     "Download is not ready yet.",
@@ -250,8 +340,8 @@ class JobManager:
     def cleanup_after_delivery(self, job_id: str) -> None:
         with self._lock:
             job = self._jobs.pop(job_id, None)
-        if job is not None:
-            _remove_job_output(job.file_path)
+            if job is not None:
+                self._cleanup_job_storage_locked(job)
 
     def shutdown(self) -> None:
         with self._lock:
@@ -261,9 +351,9 @@ class JobManager:
                     job.cancel_event.set()
             jobs = list(self._jobs.values())
             self._jobs.clear()
+            for job in jobs:
+                self._cleanup_job_storage_locked(job)
         self._executor.shutdown(wait=False, cancel_futures=True)
-        for job in jobs:
-            _remove_job_output(job.file_path)
 
     # ------------------------------------------------------------------ worker
     def _run_job(self, job: DownloadJob) -> None:
@@ -271,15 +361,28 @@ class JobManager:
             with self._lock:
                 if job.cancel_event.is_set():
                     return
+                if job.pause_event.is_set():
+                    job.status = "paused"
+                    job.stage = "paused"
+                    job.status_text = "Download paused."
+                    job.speed_bytes_per_sec = None
+                    job.eta_seconds = None
+                    job.updated_at = time.time()
+                    job.expires_at = self._active_expiry(time.time())
+                    return
                 job.status = "running"
                 job.stage = "starting"
                 job.progress = max(job.progress, 4)
-                job.status_text = "Extracting media information…"
+                job.status_text = (
+                    "Resuming download…"
+                    if job.work_dir
+                    else "Extracting media information…"
+                )
                 job.updated_at = time.time()
 
             def on_progress(info: dict[str, Any]) -> None:
                 with self._lock:
-                    if job.cancel_event.is_set():
+                    if job.cancel_event.is_set() or job.pause_event.is_set():
                         return
                     stage = info.get("stage")
                     if isinstance(stage, str) and stage:
@@ -305,18 +408,43 @@ class JobManager:
                     self.settings,
                     progress_callback=on_progress,
                     cancel_event=job.cancel_event,
+                    pause_event=job.pause_event,
+                    work_dir=job.work_dir,
                 )
+            except DownloadPausedError as exc:
+                paused_dir = exc.work_dir or job.work_dir
+                with self._lock:
+                    if job.cancel_event.is_set() or job.status == "cancelled":
+                        _remove_tree(paused_dir)
+                        return
+                    job.work_dir = paused_dir
+                    job.status = "paused"
+                    job.stage = "paused"
+                    job.status_text = "Download paused."
+                    job.speed_bytes_per_sec = None
+                    job.eta_seconds = None
+                    job.updated_at = time.time()
+                    job.expires_at = self._active_expiry(time.time())
+                return
             except DownloadCancelledError:
                 with self._lock:
+                    work_dir = job.work_dir
+                    job.work_dir = None
                     if job.status != "cancelled":
                         job.status = "cancelled"
                         job.stage = "cancelled"
                         job.status_text = "Download cancelled."
+                        job.speed_bytes_per_sec = None
+                        job.eta_seconds = None
                         job.updated_at = time.time()
                         job.expires_at = time.time() + self.settings.job_ttl_seconds
+                        _remove_tree(work_dir)
                 return
             except DownlyError as exc:
                 with self._lock:
+                    work_dir = job.work_dir
+                    job.work_dir = None
+                    _remove_tree(work_dir)
                     if job.cancel_event.is_set() or job.status == "cancelled":
                         return
                     job.status = "failed"
@@ -333,6 +461,9 @@ class JobManager:
             except Exception as exc:  # pragma: no cover - defensive
                 logger.exception("Unexpected error in download job %s", job.id)
                 with self._lock:
+                    work_dir = job.work_dir
+                    job.work_dir = None
+                    _remove_tree(work_dir)
                     if job.cancel_event.is_set() or job.status == "cancelled":
                         return
                     job.status = "failed"
@@ -343,6 +474,8 @@ class JobManager:
                         "message": "Unexpected server error while downloading media.",
                         "detail": type(exc).__name__,
                     }
+                    job.speed_bytes_per_sec = None
+                    job.eta_seconds = None
                     job.updated_at = time.time()
                     job.expires_at = time.time() + self.settings.job_ttl_seconds
                 return
@@ -357,6 +490,7 @@ class JobManager:
                     size = 0
                 now = time.time()
                 job.file_path = file_path
+                job.work_dir = None
                 job.filename = filename
                 job.mime_type = mime_type
                 job.file_size_bytes = size

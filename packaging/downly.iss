@@ -1,10 +1,10 @@
 ; Inno Setup script for DOWNLY (free installer).
 ; Compile after build_windows_exe.ps1 has produced release\DOWNLY\:
-;   ISCC.exe /DAppVersion=1.0.0 packaging\downly.iss
+;   ISCC.exe /DAppVersion=1.4.0 packaging\downly.iss
 ; Output: release\DOWNLY-Setup.exe
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.4.0"
 #endif
 
 #define AppName "Downly"
@@ -19,7 +19,7 @@ AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
-DefaultDirName={autopf}\{#AppName}
+DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 LicenseFile=
@@ -30,7 +30,9 @@ UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-PrivilegesRequired=admin
+; Per-user install: no administrator rights needed. Future downloads are
+; saved under the user's own Downloads folder; app data stays in LocalAppData.
+PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0

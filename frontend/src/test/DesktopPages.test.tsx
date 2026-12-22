@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { RecentDownloadsPage } from "../pages/RecentDownloadsPage";
 import { SettingsPage } from "../pages/SettingsPage";
+import { AboutPage } from "../pages/AboutPage";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -265,5 +266,19 @@ describe("SettingsPage", () => {
     // Back navigates to the previous in-app page.
     await user.click(screen.getByRole("button", { name: /^back$/i }));
     expect(await screen.findByText("Home page marker")).toBeInTheDocument();
+  });
+});
+
+describe("AboutPage", () => {
+  it("shows the injected app version instead of a stale hardcoded fallback", () => {
+    render(
+      <MemoryRouter initialEntries={["/about"]}>
+        <Routes>
+          <Route path="/about" element={<AboutPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(screen.getByText(/^Version 1\.4\.0$/)).toBeInTheDocument();
+    expect(screen.queryByText(/Version 1\.3\.0/)).not.toBeInTheDocument();
   });
 });

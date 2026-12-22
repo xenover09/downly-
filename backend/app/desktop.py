@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import html
 import json
 import logging
 import logging.handlers
@@ -297,24 +298,66 @@ def verify_frontend(url: str, timeout: float = 5.0) -> tuple[bool, str]:
     return True, f"UI shell + {len(assets)} assets OK"
 
 
-def open_existing_instance(timeout: float = 12.0) -> None:
-    """Open the already-running instance, waiting briefly if it is still booting."""
+def focus_window_by_pid(pid: int) -> bool:
+    """Bring the existing DOWNLY window (owned by ``pid``) to the foreground."""
+    if os.name != "nt" or pid <= 0:
+        return False
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.IsIconic.restype = wintypes.BOOL
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.ShowWindow.restype = wintypes.BOOL
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.restype = wintypes.BOOL
+        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+
+        found: list[int] = []
+
+        def _callback(hwnd, _lparam):  # noqa: ANN001
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid and user32.IsWindowVisible(hwnd):
+                found.append(int(hwnd))
+                return False
+            return True
+
+        user32.EnumWindows(enum_proc(_callback), 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        user32.ShowWindow(hwnd, 9 if user32.IsIconic(hwnd) else 5)  # SW_RESTORE / SW_SHOW
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        logger.debug("Could not focus existing window for pid %s", pid, exc_info=True)
+        return False
+
+
+def open_existing_instance(timeout: float = 12.0, log_path: Optional[Path] = None) -> None:
+    """Focus the already-running instance, waiting briefly if it is still booting."""
     deadline = time.monotonic() + timeout
+    info: dict[str, Any] = {}
     url = ""
     while time.monotonic() < deadline:
         try:
-            info = json.loads(runtime_file().read_text(encoding="utf-8"))
+            loaded = json.loads(runtime_file().read_text(encoding="utf-8"))
+            info = loaded if isinstance(loaded, dict) else {}
             url = str(info.get("url") or "")
         except (OSError, ValueError, TypeError):
-            url = ""
+            info, url = {}, ""
         if url.startswith(f"http://{HOST}:"):
             break
         time.sleep(0.25)
-    running_version = ""
-    try:
-        running_version = str(json.loads(runtime_file().read_text(encoding="utf-8")).get("version") or "")
-    except (OSError, ValueError, TypeError):
-        running_version = ""
+    running_version = str(info.get("version") or "")
     if running_version and running_version != APP_VERSION:
         # An older DOWNLY is still running (e.g. in the tray) after an
         # upgrade: opening it would silently keep using the old version.
@@ -347,10 +390,20 @@ def open_existing_instance(timeout: float = 12.0) -> None:
                 error=True,
             )
             return
-        # Show the already-running instance in a native app window, not the
-        # system browser. Closing this window does not stop the server,
-        # which belongs to the first instance.
-        if not run_app_window(url):
+        # Restore and focus the window that already exists instead of opening
+        # a second WebView against the same local server.
+        try:
+            existing_pid = int(info.get("pid") or 0)
+        except (TypeError, ValueError):
+            existing_pid = 0
+        if focus_window_by_pid(existing_pid):
+            logger.info("Focused existing DOWNLY window (pid=%s)", existing_pid)
+            return
+        # Window was closed to the tray / destroyed: open a new window that
+        # talks to the already-running server. Closing it does not stop the
+        # server, which belongs to the first instance.
+        logger.info("Existing window not found; opening a new window for the running server")
+        if not run_app_window(url, log_path=log_path):
             logger.warning("Native window unavailable; falling back to the browser")
             webbrowser.open(url)
 
@@ -368,6 +421,9 @@ def prepare_runtime_environment() -> Path:
     if ffmpeg.is_file():
         os.environ["FFMPEG_PATH"] = str(ffmpeg)
         os.environ["FFMPEG_LOCATION"] = str(ffmpeg)
+    ffprobe = bin_dir / "ffprobe.exe"
+    if ffprobe.is_file():
+        os.environ["FFPROBE_PATH"] = str(ffprobe)
     logger.info("Using bundled binaries from %s", bin_dir)
     return bin_dir
 
@@ -388,6 +444,9 @@ def build_desktop_settings(port: int, bin_dir: Path) -> Settings:
     ffmpeg = bin_dir / "ffmpeg.exe"
     if ffmpeg.is_file():
         overrides["ffmpeg_location"] = str(ffmpeg)
+    ffprobe = bin_dir / "ffprobe.exe"
+    if ffprobe.is_file():
+        overrides["ffprobe_location"] = str(ffprobe)
     return Settings(**overrides)
 
 
@@ -547,10 +606,11 @@ class WindowApi:
         self._lock = threading.Lock()
         self._url = url
         # Set by JS (splash page, then the real app) so a watchdog can tell
-        # "WebView2 painted and ran JS" apart from a black window.
-        self.splash_ready = threading.Event()
-        self.app_ready = threading.Event()
-        self.paint_ready = threading.Event()
+        # "WebView2 painted and ran JS" apart from a black window. Private on
+        # purpose: pywebview exposes public attributes to window.pywebview.api.
+        self._splash_ready = threading.Event()
+        self._app_ready = threading.Event()
+        self._paint_ready = threading.Event()
         self._created_at = time.monotonic()
 
     def window_mode(self) -> str:
@@ -562,11 +622,11 @@ class WindowApi:
         logger.info("UI heartbeat received from %s after %.1fs",
                     source, time.monotonic() - self._created_at)
         if source == "splash":
-            self.splash_ready.set()
+            self._splash_ready.set()
         elif source == "paint":
-            self.paint_ready.set()
+            self._paint_ready.set()
         else:
-            self.app_ready.set()
+            self._app_ready.set()
 
     def open_in_browser(self) -> None:
         if self._url:
@@ -626,49 +686,80 @@ class WindowApi:
 def splash_html(log_path: Optional[Path] = None) -> str:
     """Visible loading page shown before the real UI navigates in.
 
-    The frameless window used to navigate straight to the app URL on a
-    near-black background: any WebView2 paint/navigation failure left a
-    huge pure-black window with no controls and no way to close it.
-    This splash is always visible, draggable and closable, reports a JS
-    heartbeat, and can turn into a clear error page.
+    Branded to match the dark DOWNLY UI (no white flash), draggable and
+    closable, reports a JS heartbeat, and can turn into a clear error page
+    with a browser-fallback button. All calls into pywebview's API are
+    feature-detected because the API is injected asynchronously.
     """
-    log_line = f"<p class='log'>Log: {log_path}</p>" if log_path else ""
-    return f"""<!doctype html><html><head><meta charset="utf-8">
+    log_line = (
+        f"<p class='log'>Log: {html.escape(str(log_path))}</p>" if log_path else ""
+    )
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Downly</title><style>
-  *{{box-sizing:border-box}} body{{margin:0;height:100vh;display:flex;flex-direction:column;
-  font-family:'Segoe UI',system-ui,sans-serif;background:#F6F7FB;color:#111827}}
-  header{{display:flex;justify-content:flex-end;padding:10px 14px}}
-  button{{background:#FFFFFF;color:#111827;border:1px solid #D1D5DB;
-  border-radius:8px;padding:6px 14px;cursor:pointer;font-size:13px}}
-  button:hover{{background:#EEF2FF}} #close:hover{{background:#DC2626}}
-  main{{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}}
-  .logo{{font-size:34px;font-weight:800;letter-spacing:2px}} .logo span{{color:#8B6CFF}}
-  .sub{{color:#4B5563;font-size:14px;max-width:520px;line-height:1.5}}
-  .spin{{width:34px;height:34px;border-radius:50%;border:3px solid #E5E7EB;
-  border-top-color:#8B6CFF;animation:s 0.9s linear infinite}} @keyframes s{{to{{transform:rotate(360deg)}}}}
-  .log{{color:#64748B;font-size:12px;word-break:break-all}} .row{{display:flex;gap:10px}}
-  #error{{display:none}} #error .logo{{color:#DC2626}}
+  *{{box-sizing:border-box}}
+  html,body{{height:100%}}
+  body{{margin:0;display:flex;flex-direction:column;color-scheme:dark;
+  font-family:'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;
+  background:
+    radial-gradient(900px 520px at 12% -8%,rgba(124,92,252,.28),transparent 60%),
+    radial-gradient(760px 460px at 92% 108%,rgba(34,211,238,.16),transparent 60%),
+    #070913;
+  color:#f8fafc;user-select:none}}
+  header{{display:flex;justify-content:flex-end;padding:10px 12px}}
+  button{{background:#101528;color:#f8fafc;border:1px solid #212b47;
+  border-radius:10px;padding:7px 15px;cursor:pointer;font-size:13px;
+  transition:background .15s ease,border-color .15s ease}}
+  button:hover{{background:#151c33;border-color:rgba(124,92,252,.55)}}
+  #close{{width:40px;height:32px;padding:0;display:inline-flex;align-items:center;
+  justify-content:center;font-size:14px}}
+  #close:hover{{background:#dc2626;border-color:#dc2626;color:#fff}}
+  main{{flex:1;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:16px;padding:24px 24px 72px;text-align:center}}
+  .logo{{font-size:38px;font-weight:800;letter-spacing:.14em;line-height:1}}
+  .logo span{{background:linear-gradient(100deg,#8b6cff 0%,#b79cff 45%,#22d3ee 100%);
+  -webkit-background-clip:text;background-clip:text;color:transparent}}
+  .sub{{color:#9aa7c2;font-size:14px;max-width:540px;line-height:1.55}}
+  .spin{{width:34px;height:34px;border-radius:50%;border:3px solid rgba(148,163,184,.18);
+  border-top-color:#7c5cfc;border-right-color:#22d3ee;animation:s .85s linear infinite}}
+  @keyframes s{{to{{transform:rotate(360deg)}}}}
+  .log{{color:#6f7d99;font-size:12px;word-break:break-all;max-width:620px}}
+  .row{{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}}
+  #error{{display:none;background:transparent}} #error .logo{{font-size:26px;letter-spacing:.02em;color:#f8fafc}}
+  #error .logo span{{background:none;color:#ff6b6b;-webkit-text-fill-color:#ff6b6b}}
 </style></head><body>
-<header class="pywebview-drag-region"><button id="close" title="Close">&#10005;</button></header>
+<header class="pywebview-drag-region"><button id="close" title="Close" aria-label="Close">&#10005;</button></header>
 <main id="loading" class="pywebview-drag-region">
   <div class="logo">DOWN<span>LY</span></div><div class="spin"></div>
   <div class="sub">Starting Downly v{APP_VERSION}&hellip;</div>{log_line}
 </main>
 <main id="error">
-  <div class="logo">Downly could not load</div>
+  <div class="logo">Downly <span>could not load</span></div>
   <div class="sub" id="error-text">The app window could not load its interface.</div>
   {log_line}
   <div class="row"><button id="browser">Open in browser instead</button>
   <button id="close2">Close</button></div>
 </main>
 <script>
-  function ready(){{ if (window.pywebview && window.pywebview.api) window.pywebview.api.ui_ready('splash'); }}
-  window.addEventListener('pywebviewready', ready); ready();
-  function closeWin(){{ if (window.pywebview && window.pywebview.api) window.pywebview.api.close(); }}
+  function downlyApi(){{ return (window.pywebview && window.pywebview.api) || null; }}
+  function beat(){{
+    var a = downlyApi();
+    if (a && typeof a.ui_ready === 'function') {{
+      try {{ a.ui_ready('splash'); return true; }} catch (e) {{}}
+    }}
+    return false;
+  }}
+  if (!beat()) {{
+    window.addEventListener('pywebviewready', beat);
+    var tries = 0;
+    var timer = setInterval(function() {{
+      if (beat() || ++tries > 300) clearInterval(timer);
+    }}, 100);
+  }}
+  function closeWin(){{ var a = downlyApi(); if (a && typeof a.close === 'function') a.close(); }}
   document.getElementById('close').onclick = closeWin;
   document.getElementById('close2').onclick = closeWin;
   document.getElementById('browser').onclick = function(){{
-    if (window.pywebview && window.pywebview.api) window.pywebview.api.open_in_browser();
+    var a = downlyApi(); if (a && typeof a.open_in_browser === 'function') a.open_in_browser();
   }};
   window.__downlyError = function(msg){{
     document.getElementById('loading').style.display = 'none';
@@ -678,17 +769,72 @@ def splash_html(log_path: Optional[Path] = None) -> str:
 </script></body></html>"""
 
 
-def _window_size(webview: Any) -> tuple[int, int]:
-    """1280x820, clamped so the window never overflows a small screen."""
-    width, height = 1280, 820
+# Evaluated in the live WebView when heartbeats arrive: proves the React
+# tree actually rendered something, not just that JS ran on a blank page.
+_DOM_READY_JS = """(function () {
+  var root = document.getElementById('root');
+  if (!root) return false;
+  var text = (root.innerText || root.textContent || '').replace(/\\s+/g, '');
+  if (text.length > 0) return true;
+  return root.querySelectorAll('canvas,svg,img,video,button,input,a').length > 0;
+})()"""
+
+
+def _screen_work_area(webview: Any) -> Optional[tuple[int, int, int, int]]:
+    """Return the primary screen's usable work area (x, y, width, height).
+
+    Uses pywebview's logical-pixel screen/working-area data, falling back to
+    the screen bounds when the frame is unavailable, so callers can keep
+    the window inside the taskbar area on small screens.
+    """
     try:
         screens = getattr(webview, "screens", None) or []
-        if screens:
-            screen = screens[0]
-            width = max(800, min(width, int(screen.width) - 40))
-            height = max(560, min(height, int(screen.height) - 60))
+        if not screens:
+            return None
+        screen = screens[0]
+        sx, sy = int(screen.x), int(screen.y)
+        sw, sh = int(screen.width), int(screen.height)
+        if sw <= 0 or sh <= 0:
+            return None
+        frame = getattr(screen, "frame", None)
+        if frame is not None:
+            fx = int(getattr(frame, "X", getattr(frame, "Left", sx)))
+            fy = int(getattr(frame, "Y", getattr(frame, "Top", sy)))
+            fw = int(getattr(frame, "Width", sw))
+            fh = int(getattr(frame, "Height", sh))
+            if 0 < fw <= sw and 0 < fh <= sh:
+                return fx, fy, fw, fh
+        return sx, sy, sw, sh
     except Exception:
         logger.debug("Screen size unavailable; using default window size", exc_info=True)
+        return None
+
+
+def _window_geometry(webview: Any) -> tuple[int, int, int, int]:
+    """Return (width, height, x, y) for the main window.
+
+    Target is 1280x820, centered inside the primary screen's work area and
+    clamped so it never overflows the screen or hides under the taskbar.
+    All values are pywebview logical pixels.
+    """
+    width, height = 1280, 820
+    area = _screen_work_area(webview)
+    if area is None:
+        return width, height, 0, 0
+    ax, ay, aw, ah = area
+    margin = 16
+    width = min(width, max(320, aw - margin * 2))
+    height = min(height, max(320, ah - margin * 2))
+    width = min(width, aw)
+    height = min(height, ah)
+    x = ax + max(0, (aw - width) // 2)
+    y = ay + max(0, (ah - height) // 2)
+    return width, height, x, y
+
+
+def _window_size(webview: Any) -> tuple[int, int]:
+    """Backwards-compatible helper returning just (width, height)."""
+    width, height, _x, _y = _window_geometry(webview)
     return width, height
 
 
@@ -764,23 +910,31 @@ def run_app_window(
     fallback = {"requested": False}
     try:
         window_api = WindowApi(url=url)
-        width, height = _window_size(webview)
+        width, height, x, y = _window_geometry(webview)
+        area = _screen_work_area(webview)
+        min_size = (
+            min(800, area[2]) if area else 800,
+            min(560, area[3]) if area else 560,
+        )
         window = webview.create_window(
             APP_NAME,
             html=splash_html(log_path),
             width=width,
             height=height,
-            min_size=(800, 560),
-            # Light background matching the UI: a paint failure must be
-            # visible, never a black void.
-            background_color="#F6F7FB",
+            x=x,
+            y=y,
+            min_size=min_size,
+            # Match the dark app canvas (--downly-bg) so there is no white
+            # flash and a paint failure shows the branded background, never
+            # an unexplained grey/white void.
+            background_color="#070913",
             text_select=True,
             # Frameless custom window (restored v1.4.0 per owner): no
             # white native title bar; minimize/maximize/close live in the
             # app header (WindowControls) and the header is the drag
-            # region. Black-paint protection comes from the light
-            # background, software-rendering args, brief branded splash,
-            # paint watchdog and error dialog -- not from a native frame.
+            # region. Black-paint protection comes from the branded
+            # splash, software-rendering args, paint + DOM watchdog and
+            # error dialog -- not from a native frame.
             frameless=True,
             easy_drag=False,
             js_api=window_api,
@@ -805,7 +959,7 @@ def run_app_window(
             """Verify the UI is really served, then navigate to it."""
             # Brief splash only: verify + navigate immediately so the
             # Home Page appears without an unnecessary loading screen.
-            if not window_api.splash_ready.wait(timeout=0.5):
+            if not window_api._splash_ready.wait(timeout=0.5):
                 logger.info("Splash heartbeat not yet received; verifying frontend anyway")
             ok, detail = False, "not checked"
             for _ in range(20):
@@ -830,6 +984,19 @@ def run_app_window(
             except Exception:
                 logger.exception("Could not navigate app window")
 
+        def dom_has_ui() -> bool:
+            """Ask the live page whether React actually painted something.
+
+            Heartbeats only prove JS ran; a crashed render still fires them
+            and leaves #root empty. Verify real rendered content before
+            trusting the window.
+            """
+            try:
+                return bool(window.evaluate_js(_DOM_READY_JS))
+            except Exception:
+                logger.debug("DOM readiness check failed", exc_info=True)
+                return False
+
         def watchdog() -> None:
             """Never leave the user staring at a black window.
 
@@ -838,27 +1005,39 @@ def run_app_window(
             would wait forever. 10s without the app heartbeat -> native
             dialog (visible even over a black WebView2 surface); Yes
             closes the window and the caller opens the system browser.
+            When heartbeats arrive, also confirm the React root really has
+            painted DOM content before clearing the paint marker.
             """
             for attempt in range(2):
-                if window_api.app_ready.wait(timeout=10 if attempt == 0 else 20):
-                    # JS runs; require a paint (rAF) heartbeat too, then
-                    # keep the marker a few seconds before clearing it.
-                    if window_api.paint_ready.wait(timeout=5):
-                        time.sleep(3)
-                        clear_paint_marker()
-                        logger.info("Paint confirmed; marker cleared")
-                        return
-                    logger.error("App heartbeat without paint heartbeat")
+                if window_api._app_ready.wait(timeout=10 if attempt == 0 else 20):
+                    # JS runs; require a paint (rAF) heartbeat too.
+                    if window_api._paint_ready.wait(timeout=5):
+                        dom_ok = False
+                        for _ in range(6):
+                            if dom_has_ui():
+                                dom_ok = True
+                                break
+                            time.sleep(0.5)
+                        if dom_ok:
+                            # Keep the marker briefly so a crash right after
+                            # mount still counts as a failed launch.
+                            time.sleep(2)
+                            clear_paint_marker()
+                            logger.info("Paint + DOM confirmed; marker cleared")
+                            return
+                        logger.error("App/paint heartbeat arrived but #root has no rendered UI")
+                    else:
+                        logger.error("App heartbeat without paint heartbeat")
                     # fall through to the dialog below
                 else:
                     pass
-                if window_api.app_ready.is_set() and window_api.paint_ready.is_set():
+                if window_api._app_ready.is_set() and window_api._paint_ready.is_set() and dom_has_ui():
                     clear_paint_marker()
                     return
                 logger.error(
-                    "UI heartbeat timeout attempt=%d splash=%s app=%s elapsed=%.1fs",
-                    attempt + 1, window_api.splash_ready.is_set(),
-                    window_api.app_ready.is_set(),
+                    "UI heartbeat timeout attempt=%d splash=%s app=%s paint=%s elapsed=%.1fs",
+                    attempt + 1, window_api._splash_ready.is_set(),
+                    window_api._app_ready.is_set(), window_api._paint_ready.is_set(),
                     time.monotonic() - window_api._created_at,
                 )
                 wants_browser = ask_yes_no(
@@ -869,7 +1048,7 @@ def run_app_window(
                     "Click No to keep waiting in the app window."
                     + (f"\n\nLog file:\n{log_path}" if log_path else ""),
                 )
-                if wants_browser and not window_api.paint_ready.is_set():
+                if wants_browser:
                     fallback["requested"] = True
                     try:
                         window.destroy()
@@ -958,19 +1137,20 @@ def run_without_window(url: str) -> None:
 def run_self_test_checks(
     settings: Settings, dist_dir: Path, log_path: Path, url: Optional[str] = None
 ) -> list[str]:
-    """Packaged-build diagnostics: version, ffmpeg, node, frontend, log.
+    """Packaged-build diagnostics: version, ffmpeg, ffprobe, node, frontend, log.
 
     Returns a list of problems (empty = healthy). In a frozen build a
-    missing ffmpeg/node is a hard failure: downloads would silently lose
-    merging, validation and the YouTube solver.
+    missing ffmpeg/ffprobe/node is a hard failure: downloads would silently
+    lose merging, validation and the YouTube solver.
     """
     import subprocess
 
-    from app.services.ytdlp_engine import resolve_ffmpeg_path, resolve_node_path
+    from app.services.ytdlp_engine import resolve_ffmpeg_path, resolve_ffprobe_path, resolve_node_path
 
     problems: list[str] = []
     frozen = bool(getattr(sys, "frozen", False))
     ffmpeg = resolve_ffmpeg_path(settings)
+    ffprobe = resolve_ffprobe_path(settings)
     node = resolve_node_path()
     print(f"DOWNLY v{APP_VERSION} self-test (frozen={frozen})")
     print(f"  log file : {log_path}")
@@ -988,7 +1168,11 @@ def run_self_test_checks(
         print(f"  ui http  : {url} -> {'ok' if ok else 'FAILED'} ({detail})")
         if not ok:
             problems.append(f"frontend not served: {detail}")
-    for label, path, args in (("ffmpeg", ffmpeg, ["-version"]), ("node", node, ["--version"])):
+    for label, path, args in (
+        ("ffmpeg", ffmpeg, ["-version"]),
+        ("ffprobe", ffprobe, ["-version"]),
+        ("node", node, ["--version"]),
+    ):
         if not path:
             print(f"  {label:<9}: NOT FOUND")
             if frozen:
@@ -1007,8 +1191,14 @@ def run_self_test_checks(
         except Exception as exc:
             print(f"  {label:<9}: {path} -> FAILED {exc}")
             problems.append(f"{label} could not run: {exc}")
-    logger.info("Self-test: version=%s ffmpeg=%s node=%s problems=%s",
-                APP_VERSION, ffmpeg, node, problems)
+    logger.info(
+        "Self-test: version=%s ffmpeg=%s ffprobe=%s node=%s problems=%s",
+        APP_VERSION,
+        ffmpeg,
+        ffprobe,
+        node,
+        problems,
+    )
     return problems
 
 
@@ -1041,8 +1231,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.self_test:
         mutex = acquire_single_instance()
         if mutex is None:
-            logger.info("DOWNLY is already running; opening the existing instance")
-            open_existing_instance()
+            logger.info("DOWNLY is already running; focusing the existing instance")
+            open_existing_instance(log_path=log_path)
             return 0
 
     try:
@@ -1051,10 +1241,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         port = pick_free_port()
         url = f"http://{HOST}:{port}"
         settings = build_desktop_settings(port, bin_dir)
-        from app.services.ytdlp_engine import resolve_ffmpeg_path, resolve_node_path
+        from app.services.ytdlp_engine import resolve_ffmpeg_path, resolve_ffprobe_path, resolve_node_path
 
-        logger.info("ffmpeg=%s node=%s bin_dir=%s",
-                    resolve_ffmpeg_path(settings), resolve_node_path(), bin_dir)
+        logger.info(
+            "ffmpeg=%s ffprobe=%s node=%s bin_dir=%s",
+            resolve_ffmpeg_path(settings),
+            resolve_ffprobe_path(settings),
+            resolve_node_path(),
+            bin_dir,
+        )
         logger.info(
             "frontend_dir=%s index_exists=%s webview2_installed=%s log=%s",
             dist_dir, (dist_dir / "index.html").is_file(), is_webview2_installed(), log_path,

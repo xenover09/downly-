@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     # public preview deployment never exposes yt-dlp download endpoints.
     enable_engine_api: bool = Field(default=False)
     ffmpeg_location: str = Field(default="")
+    ffprobe_location: str = Field(default="")
     max_concurrent_downloads: int = Field(default=3, ge=1, le=8)
     job_ttl_seconds: int = Field(default=900, ge=60, le=7200)
     max_active_jobs: int = Field(default=25, ge=1, le=200)

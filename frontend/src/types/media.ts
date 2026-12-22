@@ -73,6 +73,7 @@ export interface ApiErrorPayload {
 export type DownloadJobState =
   | "queued"
   | "running"
+  | "paused"
   | "completed"
   | "failed"
   | "cancelled";

@@ -235,7 +235,53 @@ export async function retryDownloadJob(
   return (await response.json()) as DownloadJobStatus;
 }
 
-/** Cancel a queued/running download job. Best-effort: never throws. */
+/** Pause an active download job, preserving partial files for resume. */
+export async function pauseDownloadJob(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<DownloadJobStatus> {
+  const response = await fetchWithNetworkError(
+    `${API_BASE}/api/v1/media/engine/jobs/${encodeURIComponent(jobId)}/pause`,
+    {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      signal,
+    },
+    "Unable to reach the DOWNLY server.",
+    "Check your internet connection or verify the backend API is running."
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as DownloadJobStatus;
+}
+
+/** Resume a paused download job from its preserved partial files. */
+export async function resumeDownloadJob(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<DownloadJobStatus> {
+  const response = await fetchWithNetworkError(
+    `${API_BASE}/api/v1/media/engine/jobs/${encodeURIComponent(jobId)}/resume`,
+    {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      signal,
+    },
+    "Unable to reach the DOWNLY server.",
+    "Check your internet connection or verify the backend API is running."
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as DownloadJobStatus;
+}
+
+/** Cancel a queued/running/paused download job. Best-effort: never throws. */
 export async function cancelDownloadJob(jobId: string): Promise<DownloadJobStatus | null> {
   try {
     const response = await fetch(

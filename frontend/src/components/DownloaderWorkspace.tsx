@@ -62,6 +62,7 @@ export const DownloaderWorkspace: React.FC<DownloaderWorkspaceProps> = ({ onActi
     downloadProgress,
     downloadProgressInfo,
     downloadError,
+    isPaused,
     downloadedFilename,
     savedToLibrary,
     toasts,
@@ -72,6 +73,8 @@ export const DownloaderWorkspace: React.FC<DownloaderWorkspaceProps> = ({ onActi
     selectFormat,
     triggerDownload,
     cancelDownload,
+    pauseDownload,
+    resumeDownload,
     retryDownload,
     dismissToast,
   } = useMediaDownloader();
@@ -363,10 +366,13 @@ export const DownloaderWorkspace: React.FC<DownloaderWorkspaceProps> = ({ onActi
               downloadProgress={downloadProgress}
               downloadProgressInfo={downloadProgressInfo}
               downloadError={downloadError}
+              isPaused={isPaused}
               downloadedFilename={downloadedFilename}
               savedToLibrary={savedToLibrary}
               onSelectFormat={selectFormat}
               onDownload={() => void triggerDownload()}
+              onPause={() => void pauseDownload()}
+              onResume={() => void resumeDownload()}
               onCancel={cancelDownload}
               onRetry={() => void retryDownload()}
               onRefetch={() => void fetchMedia()}

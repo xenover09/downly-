@@ -436,6 +436,34 @@ async def cancel_engine_download_job(
     return DownloadJobStatus(**job)
 
 
+@router.post(
+    "/media/engine/jobs/{job_id}/pause",
+    response_model=DownloadJobStatus,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def pause_engine_download_job(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> DownloadJobStatus:
+    """Pause an active download job, preserving partial files for resume."""
+    job = await run_in_threadpool(job_manager.pause_job, job_id)
+    return DownloadJobStatus(**job)
+
+
+@router.post(
+    "/media/engine/jobs/{job_id}/resume",
+    response_model=DownloadJobStatus,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def resume_engine_download_job(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> DownloadJobStatus:
+    """Resume a paused download job from its preserved partial files."""
+    job = await run_in_threadpool(job_manager.resume_job, job_id)
+    return DownloadJobStatus(**job)
+
+
 @router.get("/media/engine/jobs/{job_id}/file")
 async def stream_engine_download_job_file(
     job_id: str,

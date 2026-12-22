@@ -69,7 +69,7 @@ def wait_for_status(client: TestClient, job_id: str, statuses=None, timeout: flo
 def install_fake_downloader(monkeypatch, filename: str = "Sample Clip.mp4", content: bytes = b"video-bytes"):
     created_paths: list[Path] = []
 
-    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None):
+    def fake_download(payload, settings, *, progress_callback=None, cancel_event=None, pause_event=None, work_dir=None):
         temp_dir = Path(tempfile.mkdtemp(prefix="downly_job_"))
         file_path = temp_dir / filename
         file_path.write_bytes(content)

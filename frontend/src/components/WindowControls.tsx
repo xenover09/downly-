@@ -9,14 +9,19 @@ import { Copy, Minus, Square, X } from "lucide-react";
  * close buttons that call window.pywebview.api. In a normal browser
  * window.pywebview does not exist and nothing here renders, so the web
  * header looks exactly as before.
+ *
+ * Defensive by design: pywebview injects its JS API asynchronously after
+ * navigation, and older/newer shells may expose a different subset of
+ * methods. Every call is feature-detected so a missing method can never
+ * throw during render and blank the whole app.
  */
 
 interface PywebviewApi {
-  window_mode?: () => Promise<string>;
-  minimize: () => Promise<void>;
-  toggle_maximize: () => Promise<boolean>;
-  is_maximized: () => Promise<boolean>;
-  close: () => Promise<void>;
+  window_mode?: () => Promise<string> | string;
+  minimize?: () => Promise<void> | void;
+  toggle_maximize?: () => Promise<boolean> | boolean;
+  is_maximized?: () => Promise<boolean> | boolean;
+  close?: () => Promise<void> | void;
 }
 
 declare global {
@@ -26,7 +31,28 @@ declare global {
 }
 
 function desktopApi(): PywebviewApi | undefined {
-  return typeof window !== "undefined" ? window.pywebview?.api : undefined;
+  if (typeof window === "undefined") return undefined;
+  const api = window.pywebview?.api;
+  return api && typeof api === "object" ? api : undefined;
+}
+
+function hasWindowMethods(api: PywebviewApi | undefined): api is PywebviewApi {
+  return Boolean(
+    api &&
+      (typeof api.minimize === "function" ||
+        typeof api.toggle_maximize === "function" ||
+        typeof api.is_maximized === "function" ||
+        typeof api.close === "function"),
+  );
+}
+
+function callSafely<T>(fn: (() => Promise<T> | T) | undefined): Promise<T | undefined> {
+  if (typeof fn !== "function") return Promise.resolve(undefined);
+  try {
+    return Promise.resolve(fn()).catch(() => undefined);
+  } catch {
+    return Promise.resolve(undefined);
+  }
 }
 
 export interface DesktopWindow {
@@ -38,63 +64,91 @@ export interface DesktopWindow {
 }
 
 export function useDesktopWindow(): DesktopWindow {
-  const [isDesktop, setIsDesktop] = useState<boolean>(() => Boolean(desktopApi()));
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => hasWindowMethods(desktopApi()));
   const [isMaximized, setIsMaximized] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+    let pollTimer: number | undefined;
+    let resizeTimer: number | undefined;
+    let attempts = 0;
+
+    const syncMaximized = () => {
+      const api = desktopApi();
+      if (!api || typeof api.is_maximized !== "function") return;
+      callSafely(() => api.is_maximized!()).then((value) => {
+        if (!cancelled && typeof value === "boolean") setIsMaximized(value);
+      });
+    };
+
     const sync = () => {
       const api = desktopApi();
-      if (api?.window_mode) {
-        // Native title bar present (v1.3.2+): hide custom controls.
-        api
-          .window_mode()
-          .then((mode) => setIsDesktop(mode === "frameless"))
-          .catch(() => setIsDesktop(false));
+      if (!hasWindowMethods(api)) return false;
+      if (typeof api.window_mode === "function") {
+        // Only hide the custom controls when the shell explicitly reports a
+        // native title bar; transient errors must not hide window buttons.
+        callSafely(() => api.window_mode!()).then((mode) => {
+          if (cancelled) return;
+          if (typeof mode === "string") setIsDesktop(mode === "frameless");
+          else setIsDesktop(true);
+        });
       } else {
-        setIsDesktop(Boolean(api));
+        setIsDesktop(true);
       }
-      if (api) {
-        api
-          .is_maximized()
-          .then(setIsMaximized)
-          .catch(() => undefined);
-      }
+      syncMaximized();
+      return true;
     };
-    sync();
-    // pywebview injects its API after page load and fires this event.
+
+    const poll = () => {
+      if (cancelled) return;
+      if (sync()) return;
+      attempts += 1;
+      // pywebview injects its API after navigation; keep polling briefly.
+      if (attempts < 200) pollTimer = window.setTimeout(poll, 100);
+    };
+
+    poll();
     window.addEventListener("pywebviewready", sync);
+
     // Keep the maximize/restore icon in sync when the OS maximizes or
-    // restores the window (Win+Up, drag to edge, taskbar, ...).
-    let timer: number | undefined;
+    // restores the window (Win+Up, drag to edge, taskbar, double-click, ...).
     const onResize = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(sync, 150);
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(syncMaximized, 150);
     };
     window.addEventListener("resize", onResize);
+
     return () => {
+      cancelled = true;
       window.removeEventListener("pywebviewready", sync);
       window.removeEventListener("resize", onResize);
-      window.clearTimeout(timer);
+      window.clearTimeout(pollTimer);
+      window.clearTimeout(resizeTimer);
     };
   }, []);
 
   const minimize = useCallback(() => {
-    desktopApi()
-      ?.minimize()
-      .catch(() => undefined);
+    const api = desktopApi();
+    if (api && typeof api.minimize === "function") void callSafely(() => api.minimize!());
   }, []);
 
   const toggleMaximize = useCallback(() => {
-    desktopApi()
-      ?.toggle_maximize()
-      .then(setIsMaximized)
-      .catch(() => undefined);
+    const api = desktopApi();
+    if (!api || typeof api.toggle_maximize !== "function") return;
+    void callSafely(() => api.toggle_maximize!()).then((value) => {
+      if (typeof value === "boolean") {
+        setIsMaximized(value);
+      } else if (typeof api.is_maximized === "function") {
+        void callSafely(() => api.is_maximized!()).then((current) => {
+          if (typeof current === "boolean") setIsMaximized(current);
+        });
+      }
+    });
   }, []);
 
   const close = useCallback(() => {
-    desktopApi()
-      ?.close()
-      .catch(() => undefined);
+    const api = desktopApi();
+    if (api && typeof api.close === "function") void callSafely(() => api.close!());
   }, []);
 
   return { isDesktop, isMaximized, minimize, toggleMaximize, close };
