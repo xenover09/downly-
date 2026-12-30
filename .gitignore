@@ -16,6 +16,7 @@ build/
 release/
 vendor/bin/
 vendor/downly.ico
+native-messaging/dist/
 
 # Environment & Secrets
 .env

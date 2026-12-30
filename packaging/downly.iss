@@ -56,7 +56,17 @@ Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
+; Register the browser extension's native messaging host for the current user.
+; Runs during install (including silent upgrades) before the Finish page.
+; HKCU + %LOCALAPPDATA% only: no administrator rights required.
+Filename: "{app}\native\downly_native_installer.exe"; Parameters: "install --host-exe ""{app}\native\downly_native_host.exe"" --desktop-exe ""{app}\{#AppExeName}"""; StatusMsg: "Registering the DOWNLY browser extension helper..."; Flags: runhidden waituntilterminated skipifdoesntexist
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; A browser tab may still hold a native host process open; stop it so the
+; executable can be removed, then delete the per-user registrations.
+Filename: "taskkill.exe"; Parameters: "/IM downly_native_host.exe /F"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "StopDownlyNativeHost"
+Filename: "{app}\native\downly_native_installer.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "UnregisterDownlyNativeHost"
 
 [InstallDelete]
 ; Remove the previous version's payload first so stale modules from an older
@@ -72,6 +82,9 @@ var
   ResultCode: Integer;
 begin
   Exec('taskkill.exe', '/IM DOWNLY.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // An open extension port keeps the native host alive; release the lock on
+  // native\downly_native_host.exe so the upgrade can replace it.
+  Exec('taskkill.exe', '/IM downly_native_host.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
   Result := '';
 end;
@@ -79,3 +92,4 @@ end;
 [UninstallDelete]
 ; Remove runtime leftovers the app may create next to the executable.
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\native"

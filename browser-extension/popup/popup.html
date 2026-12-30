@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DOWNLY</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="wrap">
+    <header class="head">
+      <div class="brand">
+        <img class="brand-icon" src="../icons/icon-48.png" alt="" width="30" height="30">
+        <span class="brand-name">DOWNLY</span>
+        <span class="local-pill">LOCAL</span>
+      </div>
+      <span class="state-pill" id="enginePill" data-state="checking">Checking…</span>
+    </header>
+
+    <section class="card engine-card" id="engineCard" aria-live="polite">
+      <div class="engine-title" id="engineTitle">Checking DOWNLY Desktop…</div>
+      <div class="engine-detail" id="engineDetail"></div>
+      <div class="engine-actions" id="engineActions"></div>
+    </section>
+
+    <section class="card page-card" id="pageCard">
+      <div class="eyebrow" id="pageEyebrow">Current page</div>
+      <div class="page-title" id="pageTitle">Reading this page…</div>
+      <div class="page-detail" id="pageDetail"></div>
+      <div class="alert" id="pageError" hidden></div>
+      <div class="page-actions" id="pageActions"></div>
+    </section>
+
+    <section class="recent">
+      <div class="section-head">
+        <span class="section-title">Recent downloads</span>
+        <div class="section-tools">
+          <button class="link-btn" id="openFolderBtn" type="button">Open folder</button>
+          <button class="link-btn" id="recentRefreshBtn" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="recent-list" id="recentList"></div>
+    </section>
+
+    <footer class="foot">
+      <button class="link-btn" id="settingsBtn" type="button">Settings</button>
+      <a class="foot-link" id="helpLink" href="https://github.com/xenover09/downly-#browser-extension" target="_blank" rel="noopener noreferrer">Help</a>
+      <span class="version" id="versionLabel"></span>
+    </footer>
+  </main>
+  <script src="../shared/protocol.js"></script>
+  <script src="../shared/platforms.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

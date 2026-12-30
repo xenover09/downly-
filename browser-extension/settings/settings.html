@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DOWNLY Settings</title>
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <div class="page">
+    <header class="top">
+      <div class="brand">
+        <img class="brand-icon" src="../icons/icon-128.png" alt="" width="44" height="44">
+        <div class="brand-text">
+          <div class="brand-name">DOWNLY</div>
+          <div class="brand-sub">Browser extension settings <span class="local-pill">LOCAL ONLY</span></div>
+        </div>
+      </div>
+      <span class="version" id="versionLabel"></span>
+    </header>
+
+    <section class="card engine-card" aria-labelledby="engineHeading">
+      <div class="card-head">
+        <div>
+          <h1 class="card-title" id="engineHeading">DOWNLY Desktop engine</h1>
+          <p class="card-sub">The extension only talks to the local DOWNLY helper on this PC through native messaging.</p>
+        </div>
+        <span class="state-pill" id="enginePill" data-state="checking">Checking…</span>
+      </div>
+      <div class="engine-title" id="engineTitle">Checking DOWNLY Desktop…</div>
+      <div class="engine-detail" id="engineDetail"></div>
+      <div class="engine-actions" id="engineActions"></div>
+    </section>
+
+    <section class="card" aria-labelledby="buttonHeading">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" id="buttonHeading">Floating button</h2>
+          <p class="card-sub">Shown only on supported pages when your local engine is ready.</p>
+        </div>
+        <span class="saved-note" id="savedNote" role="status" aria-live="polite"></span>
+      </div>
+      <div class="setting-layout">
+        <div class="settings-col">
+          <label class="toggle-row" for="floatingToggle">
+            <span class="toggle-copy">
+              <span class="toggle-title">Show the DOWNLY floating button</span>
+              <span class="toggle-desc">Adds the DOWNLY button and download panel on supported media pages.</span>
+            </span>
+            <span class="switch">
+              <input type="checkbox" id="floatingToggle">
+              <span class="switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+
+          <div class="field">
+            <label class="field-label" for="positionSelect">Button position</label>
+            <select id="positionSelect" class="select"></select>
+            <p class="field-hint">Top right is the default. The download panel opens next to the button.</p>
+          </div>
+
+          <label class="toggle-row" for="autoStartToggle">
+            <span class="toggle-copy">
+              <span class="toggle-title">Start DOWNLY Desktop automatically</span>
+              <span class="toggle-desc">When the engine is not running, DOWNLY is started in the background on demand.</span>
+            </span>
+            <span class="switch">
+              <input type="checkbox" id="autoStartToggle">
+              <span class="switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+        </div>
+
+        <div class="preview-col">
+          <div class="preview-label">Preview</div>
+          <div class="preview-frame" aria-hidden="true">
+            <div class="preview-bar"><span></span><span></span><span></span></div>
+            <div class="preview-page pos-top-right" id="previewPage">
+              <div class="preview-player"></div>
+              <div class="preview-lines"><span></span><span></span></div>
+              <div class="preview-fab" id="previewFab"><span>D</span></div>
+            </div>
+          </div>
+          <p class="field-hint preview-hint" id="previewHint"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="howHeading">
+      <h2 class="card-title" id="howHeading">How it works</h2>
+      <ul class="info-list">
+        <li>Open a supported media page, then click the DOWNLY floating button (or the toolbar icon).</li>
+        <li>DOWNLY reads the real available formats and sizes from your local engine; nothing is invented or previewed.</li>
+        <li>Downloads run on your PC, and finished files are saved to your DOWNLY downloads folder.</li>
+        <li>No cookies, credentials or browsing history are collected, and local file paths are never exposed to web pages.</li>
+      </ul>
+      <div class="notice">
+        <strong>Supported pages:</strong> YouTube videos, Shorts and embeds; Instagram Reels and public posts.
+        Facebook, TikTok and Pinterest are best-effort. Direct media links (MP4, WebM, HLS, DASH) and private,
+        login-only, age-restricted or DRM content are not supported.
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="helpHeading">
+      <h2 class="card-title" id="helpHeading">Help &amp; privacy</h2>
+      <p class="card-sub">
+        The extension stores only these three settings and a short-lived cache in your browser's local extension storage.
+        It has no remote server, analytics or background polling.
+      </p>
+      <div class="links">
+        <a class="btn btn-secondary btn-compact" id="helpLink" href="https://github.com/xenover09/downly-#browser-extension" target="_blank" rel="noopener noreferrer">Setup &amp; troubleshooting</a>
+        <a class="btn btn-ghost btn-compact" id="releasesLink" href="https://github.com/xenover09/downly-/releases" target="_blank" rel="noopener noreferrer">DOWNLY Desktop releases</a>
+        <button class="btn btn-ghost btn-compact" id="openDownloadsBtn" type="button">Open downloads folder</button>
+      </div>
+      <p class="fineprint" id="fineprint"></p>
+    </section>
+  </div>
+  <script src="../shared/protocol.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

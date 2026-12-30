@@ -10,6 +10,8 @@
         FFprobe MP4/MP3 container + codec validation)
       - Node.js (for yt-dlp YouTube JS challenge solving)
       - pywebview, so DOWNLY opens in its own app window (WebView2)
+      - the browser extension's native messaging host + per-user registrar
+        (native\downly_native_host.exe and native\downly_native_installer.exe)
 
     Output: release\DOWNLY\DOWNLY.exe (one-directory build, recommended)
             release\DOWNLY-windows-x64.zip (portable)
@@ -233,6 +235,25 @@ if ($OneFile) {
     $archiveSource = Join-Path $ReleaseDir "DOWNLY"
 }
 if (-not (Test-Path $exePath)) { throw "Build finished but $exePath was not found." }
+
+# ----------------------------------------------------- native messaging host
+# The browser extension talks to DOWNLY through a small stdlib-only native
+# messaging host. Both static executables ship inside {app}\native and are
+# registered per-user (HKCU) by downly_native_installer.exe.
+if (-not $OneFile) {
+    Write-Step "Building native messaging host and installer"
+    & (Join-Path $Root "native-messaging\build_native.ps1")
+    if (-not $?) { throw "Native messaging helper build failed." }
+    $nativeRelease = Join-Path $ReleaseDir "DOWNLY\native"
+    New-Item -ItemType Directory -Force -Path $nativeRelease | Out-Null
+    foreach ($nativeExe in @("downly_native_host.exe", "downly_native_installer.exe")) {
+        $nativeSource = Join-Path $Root "native-messaging\dist\$nativeExe"
+        if (-not (Test-Path $nativeSource)) { throw "Native messaging output missing: $nativeSource" }
+        Copy-Item $nativeSource $nativeRelease -Force
+    }
+} else {
+    Write-Host "  Note: -OneFile builds skip the browser extension native helpers; use the default one-directory build." -ForegroundColor Yellow
+}
 
 # ------------------------------------------------------------------------ zip
 $zipPath = Join-Path $ReleaseDir "DOWNLY-windows-x64.zip"

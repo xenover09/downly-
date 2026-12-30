@@ -1,0 +1,7 @@
+{
+  "name": "com.downly.engine",
+  "description": "DOWNLY Native Messaging Host",
+  "path": "",
+  "type": "stdio",
+  "allowed_origins": []
+}

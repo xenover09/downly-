@@ -1,0 +1,116 @@
+{
+  "manifest_version": 3,
+  "name": "DOWNLY \u2013 Local Media Downloader",
+  "short_name": "DOWNLY",
+  "version": "1.0.0",
+  "description": "Send supported YouTube, Instagram, Facebook, TikTok and Pinterest media to DOWNLY Desktop on your PC.",
+  "minimum_chrome_version": "102",
+  "homepage_url": "https://github.com/xenover09/downly-",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzI3gtZXO0itb6rWwiO+5Dud7byOOMApMAVzkP1K/T2KA7ksYH4vaF54PBfpbo5vY3AKO3vSQsja64EQ+nmZ8UZfSf/1EKfzdAMCz1iz6BGW94C1T0yKUUoGd91MEeLskwcKpT0hgysJc5cUOuo0coWZMd3+W6TDE2D3i9wKyWx5YnEsoOzZycEd6pwNjcNWXdZ63sWko7vewopoWYw7k2yROVcOXVSk6zgFaovAx0Gq0GhELYg0hOZ7Eo5/1OTUzH6JQoJMcm/2Uo4l8LC1D+rQN7tKNpNOZv2BWQpyS/SZVZA6B5ROQ2LB7yMeKCxTtpGXlbQkqpRKetw8OopZvZQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "activeTab"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "action": {
+    "default_title": "DOWNLY",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "options_ui": {
+    "page": "settings/settings.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://youtu.be/*",
+        "https://www.youtube-nocookie.com/*",
+        "https://youtube-nocookie.com/*"
+      ],
+      "js": [
+        "shared/protocol.js",
+        "shared/platforms.js",
+        "content/overlay-styles.js",
+        "content/content-script.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": false
+    },
+    {
+      "matches": [
+        "https://www.instagram.com/*",
+        "https://instagram.com/*",
+        "https://www.facebook.com/*",
+        "https://facebook.com/*",
+        "https://m.facebook.com/*",
+        "https://web.facebook.com/*",
+        "https://fb.watch/*",
+        "https://www.tiktok.com/*",
+        "https://tiktok.com/*",
+        "https://m.tiktok.com/*",
+        "https://vm.tiktok.com/*",
+        "https://vt.tiktok.com/*",
+        "https://*.pinterest.com/*",
+        "https://pin.it/*"
+      ],
+      "js": [
+        "shared/protocol.js",
+        "shared/platforms.js",
+        "content/overlay-styles.js",
+        "content/content-script.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false,
+      "match_about_blank": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/icon-48.png",
+        "icons/icon-128.png"
+      ],
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://youtube.com/*",
+        "https://m.youtube.com/*",
+        "https://youtu.be/*",
+        "https://www.youtube-nocookie.com/*",
+        "https://youtube-nocookie.com/*",
+        "https://www.instagram.com/*",
+        "https://instagram.com/*",
+        "https://www.facebook.com/*",
+        "https://facebook.com/*",
+        "https://m.facebook.com/*",
+        "https://web.facebook.com/*",
+        "https://fb.watch/*",
+        "https://www.tiktok.com/*",
+        "https://tiktok.com/*",
+        "https://m.tiktok.com/*",
+        "https://vm.tiktok.com/*",
+        "https://vt.tiktok.com/*",
+        "https://*.pinterest.com/*",
+        "https://pin.it/*"
+      ]
+    }
+  ]
+}
